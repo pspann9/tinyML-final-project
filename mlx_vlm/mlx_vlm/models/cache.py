@@ -984,11 +984,10 @@ class RotatingKVCache(_BaseCache):
         return self.keys.nbytes + self.values.nbytes
 
 class DuoKVCache(_BaseCache):
-    def __init__( self, sink_size=64, recent_size=256, num_ret_heads=2):
+    def __init__( self, sink_size=64, recent_size=256):
         max_size = recent_size + sink_size
         self.retrieval = KVCache()
         self.streaming = RotatingKVCache(max_size=max_size, keep=sink_size)
-        self.num_ret_heads = num_ret_heads
         self.offset = 0
         
     @property

@@ -7,6 +7,8 @@ from ..base import LanguageModelOutput
 from ..qwen2.language import Qwen2Model
 from .config import TextConfig
 
+from ..cache import DuoKVCache, KVCache
+
 
 class LanguageModel(nn.Module):
     def __init__(self, config: TextConfig):
@@ -42,3 +44,19 @@ class LanguageModel(nn.Module):
     @property
     def layers(self):
         return self.model.layers
+    
+    def make_cache(self):
+        caches = []
+        for layer in self.layers:
+            attn = layer.self_attn
+            if layer.use_duo:
+                caches.append(
+                    DuoKVCache(
+                        num_ret_heads=attn.num_ret_heads,
+                        sink_size=attn.sink_size,
+                        recent_size=attn.recent_size,
+                    )
+                )
+            else:
+                caches.append(KVCache())
+        return caches

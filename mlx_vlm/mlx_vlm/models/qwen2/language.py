@@ -12,6 +12,7 @@ from ..base import (
 from ..mlp import SwiGLUMLP as MLP
 from ..rope_utils import initialize_rope
 from .config import ModelConfig
+from .duoattention.masks import create_streaming_mask
 
 
 class Attention(nn.Module):
@@ -71,59 +72,86 @@ class Attention(nn.Module):
 class DuoAttention(Attention):
     def __init__(self, config: ModelConfig):
         super().__init__(config)
-    
+        self.retrieval_heads = tuple(range(self.n_kv_heads))
+        self.sink_size = 64
+        self.recent_size = 256
+
+    @property
+    def num_ret_heads(self) -> int:
+        return len(self.retrieval_heads)
+
+    def set_retrieval_heads(self, heads):
+        heads = tuple(sorted(int(h) for h in heads))
+        if len(set(heads)) != len(heads) or any(h < 0 or h >= self.n_kv_heads for h in heads):
+            raise ValueError(f"retrieval heads must be unique KV head indices")
+        self.retrieval_heads = heads
+
     def __call__(
         self,
         x: mx.array,
         mask: Optional[mx.array] = None,
         cache: Optional[Any] = None,
     ) -> mx.array:
-        # return super().__call__(x, mask=mask, cache=cache)
         B, L, D = x.shape
-        
+
         queries, keys, values = self.q_proj(x), self.k_proj(x), self.v_proj(x)
-        
+
         queries = queries.reshape(B, L, self.n_heads, -1).transpose(0, 2, 1, 3)
         keys = keys.reshape(B, L, self.n_kv_heads, -1).transpose(0, 2, 1, 3)
         values = values.reshape(B, L, self.n_kv_heads, -1).transpose(0, 2, 1, 3)
-        
+
         offset = cache.offset if cache is not None else 0
         queries = self.rope(queries, offset=offset)
         keys = self.rope(keys, offset=offset)
-        
-        # TODO: Implement Actual Head Retrieval Mechanism
-        # Retrieval Heads
-        q_r = queries[:, :7, :, :]
-        k_r = keys[:, :1, :, :]
-        v_r = values[:, :1, :, :]
-        
-        # Streaming Heads
-        q_s = queries[:, 7:, :, :]
-        k_s = keys[:, 1:, :, :]
-        v_s = values[:, 1:, :, :]
-        
-                
+
+        # TODO: Simpler approach then DuoAttention paper for rn.
+        # Need to do weight reordering when retrieveal heads are set.
+        # So move to method above this.
+        group = self.n_heads // self.n_kv_heads
+        ret_kv = list(self.retrieval_heads)
+        str_kv = [h for h in range(self.n_kv_heads) if h not in ret_kv]
+        ret_q = [h * group + i for h in ret_kv for i in range(group)]
+        str_q = [h * group + i for h in str_kv for i in range(group)]
+
+        def heads(t, idx):
+            return mx.take(t, mx.array(idx), axis=1) if idx else None
+
+        q_r, k_r, v_r = heads(queries, ret_q), heads(keys, ret_kv), heads(values, ret_kv)
+        q_s, k_s, v_s = heads(queries, str_q), heads(keys, str_kv), heads(values, str_kv)
+
+
         retrieval_mask = mask
-        streaming_mask = cache.streaming.make_mask(L)
-        k_s, v_s, k_r, v_r = cache.update_and_fetch(k_s, v_s, k_r, v_r)
-        
-        out_r = mx.fast.scaled_dot_product_attention(
-            q_r, k_r, v_r,
-            scale=self.scale,
-            mask=retrieval_mask,
-        )
+        if cache is not None:
+            streaming_mask = cache.streaming.make_mask(L) if str_kv else None
+            k_s, v_s, k_r, v_r = cache.update_and_fetch(k_s, v_s, k_r, v_r)
+        else:
+            streaming_mask = create_streaming_mask(L, self.sink_size, self.recent_size)
 
-        out_s = mx.fast.scaled_dot_product_attention(
-            q_s, k_s, v_s,
-            scale=self.scale,
-            mask=streaming_mask,
-        )
-        
-        output = mx.concatenate([out_r, out_s], axis=1)
+        outputs, order = [], []
+        if ret_q:
+            outputs.append(
+                mx.fast.scaled_dot_product_attention(
+                    q_r, k_r, v_r, scale=self.scale, mask=retrieval_mask
+                )
+            )
+            order += ret_q
+        if str_q:
+            outputs.append(
+                mx.fast.scaled_dot_product_attention(
+                    q_s, k_s, v_s, scale=self.scale, mask=streaming_mask
+                )
+            )
+            order += str_q
+
+        output = mx.concatenate(outputs, axis=1) if len(outputs) > 1 else outputs[0]
+        if order != list(range(self.n_heads)):
+            restore = [0] * self.n_heads
+            for position, head in enumerate(order):
+                restore[head] = position
+            output = mx.take(output, mx.array(restore), axis=1)
+
         output = output.transpose(0, 2, 1, 3).reshape(B, L, -1)
-
         return self.o_proj(output)
-        
 
 
 class TransformerBlock(nn.Module):
@@ -131,8 +159,8 @@ class TransformerBlock(nn.Module):
         super().__init__()
         self.num_attention_heads = args.num_attention_heads
         self.hidden_size = args.hidden_size
-        # self.self_attn = Attention(args)
-        self.self_attn = DuoAttention(args)
+        self.use_duo = getattr(args, "use_duo_attention", False)
+        self.self_attn = DuoAttention(args) if self.use_duo else Attention(args)
         self.mlp = MLP(args.hidden_size, args.intermediate_size)
         self.input_layernorm = nn.RMSNorm(args.hidden_size, eps=args.rms_norm_eps)
         self.post_attention_layernorm = nn.RMSNorm(

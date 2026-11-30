@@ -52,7 +52,6 @@ class LanguageModel(nn.Module):
             if layer.use_duo:
                 caches.append(
                     DuoKVCache(
-                        num_ret_heads=attn.num_ret_heads,
                         sink_size=attn.sink_size,
                         recent_size=attn.recent_size,
                     )

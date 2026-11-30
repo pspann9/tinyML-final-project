@@ -223,7 +223,27 @@ __marimo__/
 .streamlit/secrets.toml
 
 .env
+
+
+# Python
 .venv/
 __pycache__/
 *.pyc
+.pytest_cache/
+*.egg-info/
+
+# macOS
 .DS_Store
+
+# Model weights
+*.safetensors
+*.pth
+*.pt
+*.ckpt
+
+# Generated data
+data/
+datasets/
+checkpoints/*
+!checkpoints/.gitkeep
+

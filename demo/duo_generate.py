@@ -2,11 +2,15 @@
 
 Takes every normal `python -m mlx_vlm.generate` argument, plus:
 
-  --duo-heads     Retrieval heads. A JSON file path or inline JSON, either
-                  one list per layer:          [[0, 1], [], [1], ...]
-                  or one list for every layer: [0]
-                  Omit to keep all heads as retrieval heads (same output as
-                  the baseline, useful as a sanity check).
+  --sparsity      Use the trained gates: make this fraction of heads
+                  streaming, e.g. 0.5 (the highest gates stay retrieval).
+  --gates         Gates file for --sparsity, from a training run, e.g.
+                  mlx_vlm/models/qwen2/duoattention/runs/lam0.5/gates.npy
+  --duo-heads     Or give retrieval heads directly: a JSON file path or inline
+                  JSON, either one list per layer: [[0, 1], [], [1], ...]
+                  or one list for every layer:     [0]
+  Omit both to keep all heads as retrieval heads (same output as the
+  baseline, useful as a sanity check).
   --sink-size     Attention-sink tokens kept by streaming heads (default 64).
   --recent-size   Recent tokens kept by streaming heads (default 256).
 
@@ -15,7 +19,7 @@ Example (from the mlx_vlm folder):
     --model llava-hf/llava-onevision-qwen2-0.5b-ov-hf \
     --video ../data/video/test/video.mp4 --fps 1.0 \
     --prompt "Describe what happens in this video." --max-tokens 100 \
-    --duo-heads "[0]"
+    --sparsity 0.5 --gates mlx_vlm/models/qwen2/duoattention/runs/lam0.5/gates.npy
 """
 
 import argparse
@@ -45,6 +49,8 @@ def parse_duo_heads(value, num_layers):
 def main():
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--duo-heads", default=None)
+    parser.add_argument("--sparsity", type=float, default=None)
+    parser.add_argument("--gates", default=None)
     parser.add_argument("--sink-size", type=int, default=64)
     parser.add_argument("--recent-size", type=int, default=256)
     duo_args, generate_args = parser.parse_known_args()
@@ -66,6 +72,8 @@ def main():
             retrieval_heads=heads,
             sink_size=duo_args.sink_size,
             recent_size=duo_args.recent_size,
+            sparsity=duo_args.sparsity,
+            gates_path=duo_args.gates,
         )
         counts = [layer.self_attn.num_ret_heads for layer in language_model.layers]
         n_kv = language_model.layers[0].self_attn.n_kv_heads

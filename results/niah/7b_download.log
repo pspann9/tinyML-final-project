@@ -1,0 +1,85 @@
+Fetching 21 files:   0%|          | 0/21 [00:00<?, ?it/s]Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+Fetching 21 files:   5%|▍         | 1/21 [00:00<00:02,  9.88it/s]Fetching 21 files:  10%|▉         | 2/21 [00:00<00:06,  2.79it/s]Fetching 21 files:  19%|█▉        | 4/21 [00:00<00:02,  5.77it/s]Fetching 21 files:  43%|████▎     | 9/21 [00:00<00:00, 14.75it/s]Fetching 21 files:  71%|███████▏  | 15/21 [00:00<00:00, 24.20it/s]Fetching 21 files:  81%|████████  | 17/21 [00:20<00:00, 24.20it/s]Fetching 21 files:   0%|          | 0/21 [00:00<?, ?it/s]Fetching 21 files:   0%|          | 0/21 [00:00<?, ?it/s]Fetching 21 files:  81%|████████  | 17/21 [17:02<04:00, 60.16s/it]
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+    from huggingface_hub import snapshot_download; snapshot_download('llava-hf/llava-onevision-qwen2-7b-ov-hf')
+                                                   ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/parker/tinyML-final-project/mlx_vlm/.venv/lib/python3.15/site-packages/huggingface_hub/utils/_validators.py", line 89, in _inner_fn
+    return fn(*args, **kwargs)
+  File "/Users/parker/tinyML-final-project/mlx_vlm/.venv/lib/python3.15/site-packages/huggingface_hub/utils/_http.py", line 277, in _inner
+    return fn(*args, **kwargs)
+  File "/Users/parker/tinyML-final-project/mlx_vlm/.venv/lib/python3.15/site-packages/huggingface_hub/_snapshot_download.py", line 545, in snapshot_download
+    hf_thread_map(
+    ~~~~~~~~~~~~~^
+        _inner_hf_hub_download,
+        ^^^^^^^^^^^^^^^^^^^^^^^
+    ...<3 lines>...
+        tqdm_class=tqdm_class,
+        ^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/parker/tinyML-final-project/mlx_vlm/.venv/lib/python3.15/site-packages/huggingface_hub/utils/tqdm.py", line 441, in hf_thread_map
+    results[future_to_index[future]] = future.result()
+                                       ~~~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/concurrent/futures/_base.py", line 447, in result
+    return self.__get_result()
+           ~~~~~~~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/concurrent/futures/_base.py", line 396, in __get_result
+    raise self._exception
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/concurrent/futures/thread.py", line 86, in run
+    result = ctx.run(self.task)
+  File "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/lib/python3.15/concurrent/futures/thread.py", line 73, in run
+    return fn(*args, **kwargs)
+  File "/Users/parker/tinyML-final-project/mlx_vlm/.venv/lib/python3.15/site-packages/huggingface_hub/_snapshot_download.py", line 525, in _inner_hf_hub_download
+    hf_hub_download(  # type: ignore
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+        repo_id,
+        ^^^^^^^^
+    ...<14 lines>...
+        dry_run=dry_run,
+        ^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/parker/tinyML-final-project/mlx_vlm/.venv/lib/python3.15/site-packages/huggingface_hub/utils/_validators.py", line 89, in _inner_fn
+    return fn(*args, **kwargs)
+  File "/Users/parker/tinyML-final-project/mlx_vlm/.venv/lib/python3.15/site-packages/huggingface_hub/utils/_http.py", line 277, in _inner
+    return fn(*args, **kwargs)
+  File "/Users/parker/tinyML-final-project/mlx_vlm/.venv/lib/python3.15/site-packages/huggingface_hub/file_download.py", line 1048, in hf_hub_download
+    return _hf_hub_download_to_cache_dir(
+        # Destination
+    ...<15 lines>...
+        dry_run=dry_run,
+    )
+  File "/Users/parker/tinyML-final-project/mlx_vlm/.venv/lib/python3.15/site-packages/huggingface_hub/file_download.py", line 1286, in _hf_hub_download_to_cache_dir
+    _download_to_tmp_and_move(
+    ~~~~~~~~~~~~~~~~~~~~~~~~~^
+        incomplete_path=Path(blob_path + ".incomplete"),
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<8 lines>...
+        tqdm_class=tqdm_class,
+        ^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/parker/tinyML-final-project/mlx_vlm/.venv/lib/python3.15/site-packages/huggingface_hub/file_download.py", line 2034, in _download_to_tmp_and_move
+    xet_get(
+    ~~~~~~~^
+        incomplete_path=tmp_path,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<4 lines>...
+        tqdm_class=tqdm_class,
+        ^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/parker/tinyML-final-project/mlx_vlm/.venv/lib/python3.15/site-packages/huggingface_hub/file_download.py", line 590, in xet_get
+    with session.new_file_download_group(
+         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^
+        endpoint=connection_info.endpoint,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<5 lines>...
+        progress_callback=progress.update_progress,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ) as group:
+    ^
+RuntimeError: Task error: File reconstruction error: CAS Client Error: Request middleware error: error sending request for url (https://us.aws.cdn.hf.co/xorbs/default/2426feea76e425a9642c02f8a8df82d1789dfc90dc455613420758bfc40d146e)
+Fetching 21 files:   0%|          | 0/21 [00:00<?, ?it/s]Fetching 21 files:  86%|████████▌ | 18/21 [13:00<02:10, 43.38s/it]Fetching 21 files:  90%|█████████ | 19/21 [29:08<03:42, 111.36s/it]Fetching 21 files:  95%|█████████▌| 20/21 [29:37<01:43, 103.55s/it]Fetching 21 files: 100%|██████████| 21/21 [34:49<00:00, 128.36s/it]Fetching 21 files: 100%|██████████| 21/21 [34:49<00:00, 99.48s/it] 
+Fetching 21 files:   0%|          | 0/21 [00:00<?, ?it/s]Fetching 21 files: 100%|██████████| 21/21 [00:00<00:00, 3712.09it/s]

@@ -75,6 +75,10 @@ def main():
     p.add_argument("--recent-size", type=int, default=256)
     args = p.parse_args()
 
+    # MLX otherwise keeps freed buffers cached; on the 4-bit 7B at 16K that
+    # grew the process from ~8 GB to 12+ GB and into swap. Results unchanged.
+    mx.set_cache_limit(1 << 30)
+
     model, processor = load(args.model)
     lm = model.language_model
     duo = args.sparsity is not None or args.duo_heads is not None

@@ -1,0 +1,7 @@
+<frozen runpy>:129: RuntimeWarning: 'mlx_vlm.convert' found in sys.modules after import of package 'mlx_vlm', but prior to execution of 'mlx_vlm.convert'; this may result in unpredictable behaviour
+Calling `python -m mlx_vlm.convert ...` directly is deprecated. Use `mlx_vlm.convert ...` or `python -m mlx_vlm convert ...` instead.
+[INFO] Loading
+[INFO] Using dtype: float16
+[INFO] Quantizing
+[INFO] Quantized model with 5.094 bits per weight.
+[INFO] processor lacks save_pretrained; copied processor files verbatim

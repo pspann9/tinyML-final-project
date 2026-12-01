@@ -14,7 +14,8 @@ Run from the project root (runs are saved in duoattention/runs/<run-name>):
     --dataset vnbench --reg-weight 0.5
 A checkpoint is saved every --save-every steps (default 10), so a run can be
 stopped with Ctrl+C at any point; add --resume (with the same --dataset,
---frames, --reg-weight and --run-name) to continue from the last checkpoint.
+--frames, --reg-weight, --lr, --model and --run-name) to continue from the
+last checkpoint.
 """
 
 import argparse
@@ -70,6 +71,7 @@ def main():
     p.add_argument("--frames", type=int, default=16, help="frames per training video")
     p.add_argument("--steps", type=int, default=1000)
     p.add_argument("--reg-weight", type=float, default=0.5)
+    p.add_argument("--lr", type=float, default=0.1, help="constant AdamW learning rate (paper: 0.02)")
     p.add_argument("--run-name", default=None, help="default: <dataset>_lam<reg-weight>")
     p.add_argument("--resume", action="store_true", help="continue from the last checkpoint")
     p.add_argument("--save-every", type=int, default=10, help="checkpoint every N steps")
@@ -85,6 +87,7 @@ def main():
     train_gates(
         num_steps=args.steps,
         reg_weight=args.reg_weight,
+        lr=args.lr,
         run_name=args.run_name or f"{args.dataset}_lam{args.reg_weight:g}",
         resume=args.resume,
         save_every=args.save_every,

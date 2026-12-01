@@ -1,0 +1,29 @@
+run 7b_vnbench_f32_lam0.5: model=models/llava-ov-7b-4bit steps=200 lr=0.1 reg_weight=0.5
+step 0: loss 0.5000 distill 0.0000 reg 1.000 | gates <0.1: 0 >0.9: 112 | head swaps s0.25:0 s0.5:0 s0.75:0
+step 10: loss 0.3656 distill 0.0640 reg 0.603 | gates <0.1: 19 >0.9: 26 | head swaps s0.25:21 s0.5:29 s0.75:18
+step 20: loss 0.3616 distill 0.0534 reg 0.616 | gates <0.1: 23 >0.9: 38 | head swaps s0.25:1 s0.5:9 s0.75:11
+step 30: loss 0.3896 distill 0.0593 reg 0.661 | gates <0.1: 19 >0.9: 41 | head swaps s0.25:2 s0.5:10 s0.75:9
+step 40: loss 0.3769 distill 0.0619 reg 0.630 | gates <0.1: 22 >0.9: 30 | head swaps s0.25:2 s0.5:8 s0.75:10
+step 50: loss 0.3630 distill 0.0544 reg 0.617 | gates <0.1: 22 >0.9: 31 | head swaps s0.25:0 s0.5:8 s0.75:9
+step 60: loss 0.3793 distill 0.0655 reg 0.628 | gates <0.1: 22 >0.9: 31 | head swaps s0.25:0 s0.5:8 s0.75:9
+step 70: loss 0.4379 distill 0.1244 reg 0.627 | gates <0.1: 22 >0.9: 35 | head swaps s0.25:2 s0.5:3 s0.75:11
+step 80: loss 0.3963 distill 0.0805 reg 0.632 | gates <0.1: 20 >0.9: 32 | head swaps s0.25:2 s0.5:6 s0.75:10
+step 90: loss 0.3713 distill 0.0547 reg 0.633 | gates <0.1: 21 >0.9: 33 | head swaps s0.25:1 s0.5:4 s0.75:9
+step 100: loss 0.3500 distill 0.0559 reg 0.588 | gates <0.1: 23 >0.9: 25 | head swaps s0.25:0 s0.5:8 s0.75:6
+step 110: loss 0.3663 distill 0.0611 reg 0.610 | gates <0.1: 20 >0.9: 36 | head swaps s0.25:2 s0.5:7 s0.75:7
+step 120: loss 0.4096 distill 0.0965 reg 0.626 | gates <0.1: 24 >0.9: 37 | head swaps s0.25:2 s0.5:6 s0.75:12
+step 130: loss 0.3925 distill 0.0738 reg 0.637 | gates <0.1: 24 >0.9: 31 | head swaps s0.25:3 s0.5:6 s0.75:9
+step 140: loss 0.3756 distill 0.0643 reg 0.623 | gates <0.1: 21 >0.9: 35 | head swaps s0.25:2 s0.5:7 s0.75:7
+step 150: loss 0.3719 distill 0.0595 reg 0.625 | gates <0.1: 23 >0.9: 34 | head swaps s0.25:0 s0.5:9 s0.75:8
+step 160: loss 0.4038 distill 0.0883 reg 0.631 | gates <0.1: 22 >0.9: 32 | head swaps s0.25:2 s0.5:5 s0.75:10
+step 170: loss 0.4330 distill 0.1235 reg 0.619 | gates <0.1: 24 >0.9: 31 | head swaps s0.25:2 s0.5:7 s0.75:7
+step 180: loss 0.4045 distill 0.0939 reg 0.621 | gates <0.1: 23 >0.9: 32 | head swaps s0.25:2 s0.5:8 s0.75:8
+step 190: loss 0.4053 distill 0.0928 reg 0.625 | gates <0.1: 17 >0.9: 33 | head swaps s0.25:2 s0.5:4 s0.75:5
+saved /Users/timothyminicozzi/Desktop/TinyML_labs/final_proj/tinyML-final-project/mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/7b_vnbench_f32_lam0.5/gates.npy
+array([[0.532677, 0.00106584, 0.814825, 0.284678],
+       [0.5805, 1, 0.0230498, 0.772437],
+       [1, 0.673463, 0.990273, 1],
+       ...,
+       [0, 0.950835, 0, 0.784167],
+       [0.925589, 0.767525, 0.885571, 0.803947],
+       [0.900517, 0.0192343, 0.838262, 0.904017]], dtype=float32)

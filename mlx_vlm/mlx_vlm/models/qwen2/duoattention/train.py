@@ -49,12 +49,16 @@ def train_gates(num_steps=1000, lr=0.1, reg_weight=0.05, run_name=None, resume=F
     run_dir = RUNS_DIR / (run_name or f"lam{reg_weight:g}")
     run_dir.mkdir(parents=True, exist_ok=True)
     checkpoint_path = run_dir / "checkpoint.safetensors"
-    log_file = open(run_dir / "log.txt", "a" if resume else "w")
+    log_path = run_dir / "log.txt"
+    if not resume:
+        log_path.write_text("")
 
     def log(line):
         print(line, flush=True)
-        log_file.write(line + "\n")
-        log_file.flush()
+        # Reopen each time so the log keeps working even if the file gets
+        # replaced (editor save, git checkout) while training runs.
+        with open(log_path, "a") as f:
+            f.write(line + "\n")
 
     log(f"run {run_dir.name}: steps={num_steps} lr={lr} reg_weight={reg_weight}")
     model, processor = load(MODEL_ID)
@@ -113,7 +117,6 @@ def train_gates(num_steps=1000, lr=0.1, reg_weight=0.05, run_name=None, resume=F
     mx.save(str(run_dir / "gates.npy"), gates)
     log(f"saved {run_dir / 'gates.npy'}")
     log(str(gates))
-    log_file.close()
     return gates
 
 

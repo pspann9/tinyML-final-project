@@ -1,7 +1,7 @@
 import mlx.core as mx
 
 from ...base import scaled_dot_product_attention
-from .masks import create_streaming_mask
+from .streaming import streaming_attention
 
 
 def gated_attention(
@@ -23,13 +23,11 @@ def gated_attention(
     queries = attn.rope(queries)
     keys = attn.rope(keys)
 
-    streaming_mask = create_streaming_mask(L, sink_size, recent_size)
-
     retrieval_output = scaled_dot_product_attention(
         queries, keys, values, cache=None, scale=attn.scale, mask=mask
     )
-    streaming_output = scaled_dot_product_attention(
-        queries, keys, values, cache=None, scale=attn.scale, mask=streaming_mask
+    streaming_output = streaming_attention(
+        queries, keys, values, attn.scale, sink_size, recent_size
     )
 
     group_size = attn.n_heads // attn.n_kv_heads

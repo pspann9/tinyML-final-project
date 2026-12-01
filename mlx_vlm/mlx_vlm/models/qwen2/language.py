@@ -12,7 +12,7 @@ from ..base import (
 from ..mlp import SwiGLUMLP as MLP
 from ..rope_utils import initialize_rope
 from .config import ModelConfig
-from .duoattention.masks import create_streaming_mask
+from .duoattention.streaming import streaming_attention
 
 
 class Attention(nn.Module):
@@ -122,10 +122,7 @@ class DuoAttention(Attention):
 
         retrieval_mask = mask
         if cache is not None:
-            streaming_mask = cache.streaming.make_mask(L) if str_kv else None
             k_s, v_s, k_r, v_r = cache.update_and_fetch(k_s, v_s, k_r, v_r)
-        else:
-            streaming_mask = create_streaming_mask(L, self.sink_size, self.recent_size)
 
         outputs, order = [], []
         if ret_q:
@@ -136,11 +133,18 @@ class DuoAttention(Attention):
             )
             order += ret_q
         if str_q:
-            outputs.append(
-                mx.fast.scaled_dot_product_attention(
-                    q_s, k_s, v_s, scale=self.scale, mask=streaming_mask
+            if L == 1 and cache is not None:
+                # Decoding: the streaming cache holds exactly sink + recent
+                # tokens (in rotated order), all of them visible.
+                out_s = mx.fast.scaled_dot_product_attention(
+                    q_s, k_s, v_s, scale=self.scale, mask=None
                 )
-            )
+            else:
+                # Prefill (or no cache): only sink + recent keys per query.
+                out_s = streaming_attention(
+                    q_s, k_s, v_s, self.scale, self.sink_size, self.recent_size
+                )
+            outputs.append(out_s)
             order += str_q
 
         output = mx.concatenate(outputs, axis=1) if len(outputs) > 1 else outputs[0]

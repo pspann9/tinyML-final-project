@@ -9,6 +9,7 @@ Resume Training Run (same --reg-weight / --run-name):
 PYTHONPATH=mlx_vlm caffeinate -i mlx_vlm/.venv/bin/python -u -m mlx_vlm.models.qwen2.duoattention.train --reg-weight 0.5 --resume
 """
 
+import json
 import os
 from pathlib import Path
 
@@ -23,11 +24,19 @@ from mlx_vlm.models.qwen2.duoattention.data import (
     load_haystack,
 )
 from mlx_vlm.models.qwen2.duoattention.gates import gated_forward
+from mlx_vlm.models.qwen2.duoattention.head_selection import gates_to_retrieval_heads
 from mlx_vlm.models.qwen2.duoattention.loss import duo_loss
 
 MODEL_ID = "llava-hf/llava-onevision-qwen2-0.5b-ov-hf"
 DATA_DIR = Path(__file__).resolve().parents[5] / "data" / "duo"
 RUNS_DIR = Path(__file__).resolve().parent / "runs"
+# Sparsities whose selected head set is tracked in the log while training.
+TRACKED_SPARSITIES = (0.25, 0.5, 0.75)
+
+
+def top_heads(gates, sparsity):
+    """The (layer, kv head) pairs kept as retrieval heads at this sparsity."""
+    return {(l, h) for l, hs in enumerate(gates_to_retrieval_heads(gates, sparsity)) for h in hs}
 
 
 def save_checkpoint(path, gates, optimizer, step):
@@ -92,8 +101,10 @@ def train_gates(
     run_dir.mkdir(parents=True, exist_ok=True)
     checkpoint_path = run_dir / "checkpoint.safetensors"
     log_path = run_dir / "log.txt"
+    history_path = run_dir / "gates_history.jsonl"  # gates at every logged step
     if not resume:
         log_path.write_text("")
+        history_path.write_text("")
 
     def log(line):
         print(line, flush=True)
@@ -120,6 +131,7 @@ def train_gates(
     if resume:
         gates, start = load_checkpoint(checkpoint_path, optimizer)
         log(f"resumed from step {start}")
+    tracked = {s: top_heads(mx.clip(gates, 0.0, 1.0), s) for s in TRACKED_SPARSITIES}
 
     for step in range(start, num_steps):
         ids, embeds, n = sample(step)
@@ -134,11 +146,21 @@ def train_gates(
 
         if step % 10 == 0:
             g = mx.clip(gates, 0.0, 1.0)
+            # How many heads entered the kept set at each sparsity since the
+            # last log line. All zeros for a long stretch = selection settled.
+            swaps = []
+            for s in TRACKED_SPARSITIES:
+                heads = top_heads(g, s)
+                swaps.append(f"s{s:g}:{len(heads - tracked[s])}")
+                tracked[s] = heads
             log(
                 f"step {step}: loss {loss.item():.4f} distill {distill.item():.4f} "
                 f"reg {reg.item():.3f} | gates "
-                f"<0.1: {(g < 0.1).sum().item()} >0.9: {(g > 0.9).sum().item()}"
+                f"<0.1: {(g < 0.1).sum().item()} >0.9: {(g > 0.9).sum().item()} "
+                f"| head swaps {' '.join(swaps)}"
             )
+            with open(history_path, "a") as f:
+                f.write(json.dumps({"step": step, "gates": g.tolist()}) + "\n")
         if (step + 1) % save_every == 0:
             save_checkpoint(checkpoint_path, gates, optimizer, step + 1)
 

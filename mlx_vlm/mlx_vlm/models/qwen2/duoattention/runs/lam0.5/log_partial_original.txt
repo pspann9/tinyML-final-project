@@ -1,0 +1,8 @@
+run lam0.5: steps=1000 lr=0.1 reg_weight=0.5
+step 0: loss 0.5000 distill 0.0000 reg 1.000 | gates min 0.90 <0.1: 0 >0.9: 48
+step 10: loss 0.4590 distill 0.0631 reg 0.792 | gates min 0.00 <0.1: 1 >0.9: 22
+step 20: loss 0.4369 distill 0.0470 reg 0.780 | gates min 0.00 <0.1: 3 >0.9: 24
+step 30: loss 0.4372 distill 0.0518 reg 0.771 | gates min 0.00 <0.1: 3 >0.9: 25
+step 40: loss 0.4328 distill 0.0466 reg 0.772 | gates min 0.00 <0.1: 3 >0.9: 24
+step 50: loss 0.4385 distill 0.0570 reg 0.763 | gates min 0.00 <0.1: 3 >0.9: 24
+step 60: loss 0.4332 distill 0.0480 reg 0.770 | gates min 0.00 <0.1: 3 >0.9: 24

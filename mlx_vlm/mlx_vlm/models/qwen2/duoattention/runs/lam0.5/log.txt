@@ -1,8 +1,112 @@
-run lam0.5: steps=1000 lr=0.1 reg_weight=0.5
-step 0: loss 0.5000 distill 0.0000 reg 1.000 | gates min 0.90 <0.1: 0 >0.9: 48
-step 10: loss 0.4590 distill 0.0631 reg 0.792 | gates min 0.00 <0.1: 1 >0.9: 22
-step 20: loss 0.4369 distill 0.0470 reg 0.780 | gates min 0.00 <0.1: 3 >0.9: 24
-step 30: loss 0.4372 distill 0.0518 reg 0.771 | gates min 0.00 <0.1: 3 >0.9: 25
-step 40: loss 0.4328 distill 0.0466 reg 0.772 | gates min 0.00 <0.1: 3 >0.9: 24
-step 50: loss 0.4385 distill 0.0570 reg 0.763 | gates min 0.00 <0.1: 3 >0.9: 24
-step 60: loss 0.4332 distill 0.0480 reg 0.770 | gates min 0.00 <0.1: 3 >0.9: 24
+run lam0.5_replay: model=llava-hf/llava-onevision-qwen2-0.5b-ov-hf steps=1000 lr=0.1 reg_weight=0.5
+step 0: loss 0.5000 distill 0.0000 reg 1.000 | gates <0.1: 0 >0.9: 48 | head swaps s0.25:0 s0.5:0 s0.75:0
+step 10: loss 0.4590 distill 0.0631 reg 0.792 | gates <0.1: 1 >0.9: 22 | head swaps s0.25:8 s0.5:9 s0.75:10
+step 20: loss 0.4369 distill 0.0470 reg 0.780 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:4 s0.5:5 s0.75:5
+step 30: loss 0.4372 distill 0.0518 reg 0.771 | gates <0.1: 3 >0.9: 25 | head swaps s0.25:1 s0.5:5 s0.75:2
+step 40: loss 0.4328 distill 0.0466 reg 0.772 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:1 s0.5:4 s0.75:2
+step 50: loss 0.4385 distill 0.0570 reg 0.763 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:0 s0.5:2 s0.75:4
+step 60: loss 0.4332 distill 0.0480 reg 0.770 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:0 s0.5:2 s0.75:3
+run lam0.5_replay: model=llava-hf/llava-onevision-qwen2-0.5b-ov-hf steps=1000 lr=0.1 reg_weight=0.5
+resumed from step 60
+step 60: loss 0.4332 distill 0.0480 reg 0.770 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:0 s0.5:0 s0.75:0
+step 70: loss 0.4409 distill 0.0597 reg 0.762 | gates <0.1: 3 >0.9: 20 | head swaps s0.25:0 s0.5:2 s0.75:1
+step 80: loss 0.4439 distill 0.0592 reg 0.769 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:0 s0.5:4 s0.75:2
+step 90: loss 0.4423 distill 0.0601 reg 0.764 | gates <0.1: 3 >0.9: 22 | head swaps s0.25:0 s0.5:3 s0.75:1
+step 100: loss 0.4335 distill 0.0475 reg 0.772 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:1 s0.5:1 s0.75:2
+step 110: loss 0.4462 distill 0.0633 reg 0.766 | gates <0.1: 3 >0.9: 23 | head swaps s0.25:1 s0.5:3 s0.75:2
+step 120: loss 0.4335 distill 0.0440 reg 0.779 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:1 s0.5:3 s0.75:2
+step 130: loss 0.4334 distill 0.0511 reg 0.765 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:1 s0.5:2 s0.75:2
+step 140: loss 0.4414 distill 0.0497 reg 0.783 | gates <0.1: 3 >0.9: 27 | head swaps s0.25:1 s0.5:3 s0.75:2
+step 150: loss 0.4382 distill 0.0539 reg 0.769 | gates <0.1: 3 >0.9: 22 | head swaps s0.25:1 s0.5:3 s0.75:4
+step 160: loss 0.4330 distill 0.0463 reg 0.773 | gates <0.1: 3 >0.9: 23 | head swaps s0.25:1 s0.5:3 s0.75:2
+step 170: loss 0.4427 distill 0.0620 reg 0.761 | gates <0.1: 3 >0.9: 22 | head swaps s0.25:1 s0.5:2 s0.75:1
+step 180: loss 0.4364 distill 0.0439 reg 0.785 | gates <0.1: 3 >0.9: 25 | head swaps s0.25:1 s0.5:1 s0.75:2
+step 190: loss 0.4426 distill 0.0606 reg 0.764 | gates <0.1: 3 >0.9: 23 | head swaps s0.25:1 s0.5:3 s0.75:2
+step 200: loss 0.4348 distill 0.0465 reg 0.777 | gates <0.1: 3 >0.9: 22 | head swaps s0.25:1 s0.5:5 s0.75:3
+step 210: loss 0.4382 distill 0.0526 reg 0.771 | gates <0.1: 3 >0.9: 23 | head swaps s0.25:0 s0.5:4 s0.75:2
+step 220: loss 0.4363 distill 0.0452 reg 0.782 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:1 s0.5:4 s0.75:2
+step 230: loss 0.4420 distill 0.0625 reg 0.759 | gates <0.1: 3 >0.9: 22 | head swaps s0.25:1 s0.5:2 s0.75:3
+step 240: loss 0.4370 distill 0.0476 reg 0.779 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:1 s0.5:2 s0.75:3
+step 250: loss 0.4389 distill 0.0589 reg 0.760 | gates <0.1: 3 >0.9: 22 | head swaps s0.25:1 s0.5:3 s0.75:2
+step 260: loss 0.4356 distill 0.0438 reg 0.784 | gates <0.1: 3 >0.9: 25 | head swaps s0.25:1 s0.5:3 s0.75:1
+step 270: loss 0.4374 distill 0.0579 reg 0.759 | gates <0.1: 3 >0.9: 22 | head swaps s0.25:1 s0.5:3 s0.75:0
+step 280: loss 0.4320 distill 0.0428 reg 0.778 | gates <0.1: 3 >0.9: 25 | head swaps s0.25:1 s0.5:2 s0.75:1
+step 290: loss 0.4351 distill 0.0492 reg 0.772 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:1 s0.5:3 s0.75:3
+step 300: loss 0.4360 distill 0.0521 reg 0.768 | gates <0.1: 3 >0.9: 21 | head swaps s0.25:1 s0.5:2 s0.75:3
+step 310: loss 0.4457 distill 0.0625 reg 0.766 | gates <0.1: 3 >0.9: 25 | head swaps s0.25:0 s0.5:3 s0.75:0
+step 320: loss 0.4381 distill 0.0499 reg 0.776 | gates <0.1: 3 >0.9: 23 | head swaps s0.25:0 s0.5:3 s0.75:1
+step 330: loss 0.4411 distill 0.0566 reg 0.769 | gates <0.1: 3 >0.9: 25 | head swaps s0.25:1 s0.5:4 s0.75:1
+step 340: loss 0.4352 distill 0.0491 reg 0.772 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:1 s0.5:4 s0.75:2
+step 350: loss 0.4430 distill 0.0601 reg 0.766 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:1 s0.5:3 s0.75:2
+step 360: loss 0.4420 distill 0.0568 reg 0.770 | gates <0.1: 3 >0.9: 26 | head swaps s0.25:1 s0.5:3 s0.75:3
+step 370: loss 0.4401 distill 0.0596 reg 0.761 | gates <0.1: 3 >0.9: 21 | head swaps s0.25:0 s0.5:4 s0.75:3
+step 380: loss 0.4306 distill 0.0413 reg 0.779 | gates <0.1: 3 >0.9: 25 | head swaps s0.25:1 s0.5:4 s0.75:2
+step 390: loss 0.4427 distill 0.0566 reg 0.772 | gates <0.1: 3 >0.9: 23 | head swaps s0.25:1 s0.5:3 s0.75:4
+step 400: loss 0.4424 distill 0.0542 reg 0.776 | gates <0.1: 3 >0.9: 23 | head swaps s0.25:2 s0.5:4 s0.75:3
+step 410: loss 0.4476 distill 0.0680 reg 0.759 | gates <0.1: 3 >0.9: 21 | head swaps s0.25:0 s0.5:3 s0.75:1
+step 420: loss 0.4373 distill 0.0450 reg 0.785 | gates <0.1: 3 >0.9: 25 | head swaps s0.25:0 s0.5:3 s0.75:1
+step 430: loss 0.4417 distill 0.0559 reg 0.772 | gates <0.1: 2 >0.9: 22 | head swaps s0.25:0 s0.5:3 s0.75:3
+step 440: loss 0.4331 distill 0.0415 reg 0.783 | gates <0.1: 3 >0.9: 25 | head swaps s0.25:1 s0.5:4 s0.75:3
+step 450: loss 0.4399 distill 0.0560 reg 0.768 | gates <0.1: 3 >0.9: 23 | head swaps s0.25:1 s0.5:2 s0.75:1
+step 460: loss 0.4340 distill 0.0495 reg 0.769 | gates <0.1: 3 >0.9: 22 | head swaps s0.25:2 s0.5:2 s0.75:1
+step 470: loss 0.4419 distill 0.0600 reg 0.764 | gates <0.1: 2 >0.9: 23 | head swaps s0.25:2 s0.5:2 s0.75:1
+step 480: loss 0.4343 distill 0.0467 reg 0.775 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:0 s0.5:4 s0.75:1
+step 490: loss 0.4479 distill 0.0663 reg 0.763 | gates <0.1: 3 >0.9: 25 | head swaps s0.25:1 s0.5:3 s0.75:2
+step 500: loss 0.4351 distill 0.0431 reg 0.784 | gates <0.1: 3 >0.9: 26 | head swaps s0.25:1 s0.5:2 s0.75:2
+step 510: loss 0.4386 distill 0.0591 reg 0.759 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:0 s0.5:2 s0.75:2
+step 520: loss 0.4349 distill 0.0460 reg 0.778 | gates <0.1: 3 >0.9: 26 | head swaps s0.25:0 s0.5:3 s0.75:1
+step 530: loss 0.4425 distill 0.0626 reg 0.760 | gates <0.1: 3 >0.9: 21 | head swaps s0.25:1 s0.5:3 s0.75:2
+step 540: loss 0.4398 distill 0.0461 reg 0.787 | gates <0.1: 3 >0.9: 25 | head swaps s0.25:2 s0.5:3 s0.75:3
+step 550: loss 0.4460 distill 0.0686 reg 0.755 | gates <0.1: 4 >0.9: 23 | head swaps s0.25:1 s0.5:4 s0.75:2
+step 560: loss 0.4369 distill 0.0464 reg 0.781 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:0 s0.5:4 s0.75:2
+step 570: loss 0.4390 distill 0.0576 reg 0.763 | gates <0.1: 3 >0.9: 23 | head swaps s0.25:0 s0.5:3 s0.75:0
+step 580: loss 0.4305 distill 0.0459 reg 0.769 | gates <0.1: 3 >0.9: 22 | head swaps s0.25:1 s0.5:4 s0.75:0
+step 590: loss 0.4440 distill 0.0616 reg 0.765 | gates <0.1: 3 >0.9: 25 | head swaps s0.25:1 s0.5:2 s0.75:0
+step 600: loss 0.4344 distill 0.0412 reg 0.786 | gates <0.1: 3 >0.9: 25 | head swaps s0.25:1 s0.5:4 s0.75:1
+step 610: loss 0.4394 distill 0.0565 reg 0.766 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:1 s0.5:2 s0.75:2
+step 620: loss 0.4356 distill 0.0516 reg 0.768 | gates <0.1: 3 >0.9: 21 | head swaps s0.25:1 s0.5:3 s0.75:1
+step 630: loss 0.4452 distill 0.0668 reg 0.757 | gates <0.1: 3 >0.9: 22 | head swaps s0.25:1 s0.5:2 s0.75:1
+step 640: loss 0.4343 distill 0.0463 reg 0.776 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:1 s0.5:2 s0.75:2
+step 650: loss 0.4394 distill 0.0554 reg 0.768 | gates <0.1: 3 >0.9: 23 | head swaps s0.25:2 s0.5:3 s0.75:2
+step 660: loss 0.4332 distill 0.0459 reg 0.775 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:2 s0.5:2 s0.75:3
+step 670: loss 0.4511 distill 0.0703 reg 0.762 | gates <0.1: 3 >0.9: 23 | head swaps s0.25:1 s0.5:2 s0.75:1
+step 680: loss 0.4334 distill 0.0399 reg 0.787 | gates <0.1: 3 >0.9: 26 | head swaps s0.25:0 s0.5:3 s0.75:2
+step 690: loss 0.4372 distill 0.0601 reg 0.754 | gates <0.1: 3 >0.9: 22 | head swaps s0.25:0 s0.5:3 s0.75:1
+step 700: loss 0.4351 distill 0.0495 reg 0.771 | gates <0.1: 3 >0.9: 25 | head swaps s0.25:0 s0.5:4 s0.75:2
+step 710: loss 0.4550 distill 0.0763 reg 0.757 | gates <0.1: 3 >0.9: 25 | head swaps s0.25:0 s0.5:3 s0.75:2
+step 720: loss 0.4359 distill 0.0396 reg 0.793 | gates <0.1: 3 >0.9: 25 | head swaps s0.25:1 s0.5:3 s0.75:3
+step 730: loss 0.4489 distill 0.0652 reg 0.767 | gates <0.1: 2 >0.9: 26 | head swaps s0.25:0 s0.5:2 s0.75:3
+step 740: loss 0.4409 distill 0.0581 reg 0.765 | gates <0.1: 3 >0.9: 23 | head swaps s0.25:1 s0.5:4 s0.75:2
+step 750: loss 0.4397 distill 0.0579 reg 0.764 | gates <0.1: 3 >0.9: 22 | head swaps s0.25:0 s0.5:3 s0.75:2
+step 760: loss 0.4369 distill 0.0459 reg 0.782 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:1 s0.5:2 s0.75:3
+step 770: loss 0.4414 distill 0.0559 reg 0.771 | gates <0.1: 2 >0.9: 23 | head swaps s0.25:1 s0.5:3 s0.75:2
+step 780: loss 0.4372 distill 0.0482 reg 0.778 | gates <0.1: 3 >0.9: 25 | head swaps s0.25:0 s0.5:3 s0.75:1
+step 790: loss 0.4412 distill 0.0639 reg 0.755 | gates <0.1: 3 >0.9: 21 | head swaps s0.25:1 s0.5:4 s0.75:2
+step 800: loss 0.4413 distill 0.0482 reg 0.786 | gates <0.1: 3 >0.9: 25 | head swaps s0.25:1 s0.5:3 s0.75:1
+step 810: loss 0.4373 distill 0.0554 reg 0.764 | gates <0.1: 4 >0.9: 23 | head swaps s0.25:1 s0.5:3 s0.75:3
+step 820: loss 0.4313 distill 0.0439 reg 0.775 | gates <0.1: 3 >0.9: 22 | head swaps s0.25:1 s0.5:5 s0.75:1
+step 830: loss 0.4390 distill 0.0660 reg 0.746 | gates <0.1: 3 >0.9: 23 | head swaps s0.25:2 s0.5:3 s0.75:2
+step 840: loss 0.4355 distill 0.0470 reg 0.777 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:1 s0.5:3 s0.75:4
+step 850: loss 0.4393 distill 0.0560 reg 0.766 | gates <0.1: 3 >0.9: 23 | head swaps s0.25:1 s0.5:4 s0.75:3
+step 860: loss 0.4344 distill 0.0435 reg 0.782 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:1 s0.5:2 s0.75:2
+step 870: loss 0.4462 distill 0.0631 reg 0.766 | gates <0.1: 3 >0.9: 23 | head swaps s0.25:0 s0.5:2 s0.75:2
+step 880: loss 0.4368 distill 0.0513 reg 0.771 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:1 s0.5:3 s0.75:3
+step 890: loss 0.4373 distill 0.0562 reg 0.762 | gates <0.1: 3 >0.9: 21 | head swaps s0.25:1 s0.5:3 s0.75:2
+step 900: loss 0.4329 distill 0.0435 reg 0.779 | gates <0.1: 3 >0.9: 21 | head swaps s0.25:1 s0.5:4 s0.75:3
+step 910: loss 0.4440 distill 0.0636 reg 0.761 | gates <0.1: 4 >0.9: 24 | head swaps s0.25:1 s0.5:4 s0.75:1
+step 920: loss 0.4433 distill 0.0552 reg 0.776 | gates <0.1: 3 >0.9: 25 | head swaps s0.25:2 s0.5:3 s0.75:1
+step 930: loss 0.4414 distill 0.0555 reg 0.772 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:1 s0.5:3 s0.75:3
+step 940: loss 0.4396 distill 0.0505 reg 0.778 | gates <0.1: 3 >0.9: 26 | head swaps s0.25:2 s0.5:4 s0.75:4
+step 950: loss 0.4561 distill 0.0744 reg 0.763 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:1 s0.5:4 s0.75:2
+step 960: loss 0.4357 distill 0.0484 reg 0.775 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:1 s0.5:2 s0.75:1
+step 970: loss 0.4415 distill 0.0590 reg 0.765 | gates <0.1: 3 >0.9: 23 | head swaps s0.25:1 s0.5:3 s0.75:2
+step 980: loss 0.4348 distill 0.0526 reg 0.764 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:2 s0.5:2 s0.75:2
+step 990: loss 0.4412 distill 0.0646 reg 0.753 | gates <0.1: 3 >0.9: 21 | head swaps s0.25:2 s0.5:2 s0.75:0
+saved /Users/parker/tinyML-final-project/mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/lam0.5_replay/gates.npy
+array([[0.382138, 0.994181],
+       [1, 0.681443],
+       [0.775533, 1],
+       ...,
+       [0.983707, 0.956763],
+       [0.936919, 0.954191],
+       [0.817442, 0.950576]], dtype=float32)

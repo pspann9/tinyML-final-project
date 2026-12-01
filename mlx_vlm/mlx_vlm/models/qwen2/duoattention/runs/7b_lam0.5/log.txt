@@ -1,0 +1,39 @@
+run 7b_lam0.5: steps=100 lr=0.1 reg_weight=0.5
+step 0: loss 0.5000 distill 0.0000 reg 1.000<0.1: 0 >0.9: 112
+step 10: loss 0.4173 distill 0.0861 reg 0.662<0.1: 14 >0.9: 45
+step 20: loss 0.4135 distill 0.0924 reg 0.642<0.1: 21 >0.9: 46
+step 30: loss 0.4126 distill 0.0829 reg 0.659<0.1: 19 >0.9: 45
+step 40: loss 0.3950 distill 0.0624 reg 0.665<0.1: 20 >0.9: 45
+step 50: loss 0.4008 distill 0.0726 reg 0.656<0.1: 19 >0.9: 43
+step 60: loss 0.3949 distill 0.0680 reg 0.654<0.1: 19 >0.9: 42
+step 70: loss 0.4060 distill 0.0786 reg 0.655<0.1: 19 >0.9: 42
+step 80: loss 0.3970 distill 0.0677 reg 0.659<0.1: 21 >0.9: 44
+step 90: loss 0.4041 distill 0.0764 reg 0.655<0.1: 20 >0.9: 44
+saved /Users/timothyminicozzi/Desktop/TinyML_labs/final_proj/tinyML-final-project/mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/7b_lam0.5/gates.npy
+array([[0.00971142, 0.0169811, 0.412509, 0.587179],
+       [0.137359, 0.955427, 0, 0.0397113],
+       [1, 0.666655, 0.792727, 0.632108],
+       ...,
+       [0, 0.857077, 0.637147, 0.87695],
+       [0.894841, 1, 0.954912, 0.981646],
+       [0.913226, 0.381088, 0.879411, 0.920867]], dtype=float32)
+run 7b_lam0.5: steps=200 lr=0.1 reg_weight=0.5
+resumed from step 100
+step 100: loss 0.3990 distill 0.0776 reg 0.643<0.1: 20 >0.9: 39
+step 110: loss 0.4128 distill 0.0871 reg 0.651<0.1: 17 >0.9: 49
+step 120: loss 0.3949 distill 0.0674 reg 0.655<0.1: 18 >0.9: 42
+step 130: loss 0.3966 distill 0.0716 reg 0.650<0.1: 20 >0.9: 40
+step 140: loss 0.4048 distill 0.0847 reg 0.640<0.1: 19 >0.9: 40
+step 150: loss 0.3998 distill 0.0762 reg 0.647<0.1: 18 >0.9: 39
+step 160: loss 0.3973 distill 0.0626 reg 0.669<0.1: 20 >0.9: 46
+step 170: loss 0.4085 distill 0.0803 reg 0.656<0.1: 20 >0.9: 40
+step 180: loss 0.4216 distill 0.0928 reg 0.658<0.1: 19 >0.9: 41
+step 190: loss 0.3975 distill 0.0685 reg 0.658<0.1: 18 >0.9: 42
+saved /Users/timothyminicozzi/Desktop/TinyML_labs/final_proj/tinyML-final-project/mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/7b_lam0.5/gates.npy
+array([[0.022076, 0.00221371, 0.771301, 0.662622],
+       [0.409899, 0.710689, 0.00472062, 0.262415],
+       [1, 0.473399, 0.472615, 0.568653],
+       ...,
+       [0, 0.893376, 0.56534, 0.888547],
+       [0.895665, 1, 0.92387, 0.97208],
+       [0.901758, 0.451619, 0.85695, 0.90882]], dtype=float32)

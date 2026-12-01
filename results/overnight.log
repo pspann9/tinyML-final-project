@@ -1,0 +1,106 @@
+[12-01 00:40:10] A: waiting for the 32-frame run to reach step 500
+checkpoint copied at step 500 03:20:47
+32-frame run stopped 03:21:03
+resumed from step 500
+saved /Users/parker/tinyML-final-project/mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/vnbench_f32_lam0.5/gates.npy
+step 470: loss 0.4370 distill 0.0343 reg 0.805 | gates <0.1: 2 >0.9: 25 | head swaps s0.25:2 s0.5:4 s0.75:5
+step 480: loss 0.4402 distill 0.0307 reg 0.819 | gates <0.1: 2 >0.9: 26 | head swaps s0.25:2 s0.5:3 s0.75:3
+step 490: loss 0.4820 distill 0.0879 reg 0.788 | gates <0.1: 2 >0.9: 26 | head swaps s0.25:3 s0.5:5 s0.75:3
+=== 64-frame memory probe 03:21:05
+RESULT vnbench f64: tokens(total,distilled)=[(12646, 98), (12646, 98), (12646, 98), (12646, 98)] peak=15.90 GiB  active_after=0.00 GiB sec/step=96.3
+         17294154560  peak memory footprint
+STAGE_A_DONE 03:27:30
+[12-01 03:27:30] B: SKIPPED, 64-frame peak '15.90' GiB is over 11
+[12-01 03:27:30] C: eval sweep
+[12-01 03:27:30] C: full
+[12-01 04:09:30] C: full exit 0 | [150/150] ret_insert2 A/A acc 0.767 16.42s
+[12-01 04:09:30] C: vnbench_f32gates_s0.5
+[12-01 04:55:00] C: vnbench_f32gates_s0.5 exit 0 | [150/150] ret_insert2 A/A acc 0.773 18.09s
+[12-01 04:55:00] C: vnbench_f32gates_s0.75
+[12-01 05:42:14] C: vnbench_f32gates_s0.75 exit 0 | [150/150] ret_insert2 A/A acc 0.480 18.95s
+[12-01 05:42:14] C: vnbench_f32gates_s0.25
+[12-01 06:26:03] C: vnbench_f32gates_s0.25 exit 0 | [150/150] ret_insert2 A/A acc 0.773 17.84s
+[12-01 06:26:03] C: vnbench_f32gates_s0.875
+[12-01 07:14:06] C: vnbench_f32gates_s0.875 exit 0 | [150/150] ret_insert2 A/A acc 0.227 19.06s
+[12-01 07:14:06] C: vnbench_f32gates_s1.0
+[12-01 08:02:50] C: vnbench_f32gates_s1.0 exit 0 | [150/150] ret_insert2 A/A acc 0.200 19.41s
+full_f64.jsonl
+  ret_edit1    acc 1.000 (n=50)
+  ret_insert1  acc 0.360 (n=50)
+  ret_insert2  acc 0.940 (n=50)
+  all          acc 0.767 (n=150)
+  retrieval by needle depth:
+    0.0-0.2  acc 0.720 (n=25)
+    0.2-0.4  acc 0.735 (n=34)
+    0.4-0.6  acc 0.727 (n=22)
+    0.6-0.8  acc 0.870 (n=46)
+    0.8-1.0  acc 0.696 (n=23)
+  mean KV cache 150.0 MiB, mean 16.77 s/question
+vnbench_f32gates_s0.25_f64.jsonl
+  ret_edit1    acc 1.000 (n=50)
+  ret_insert1  acc 0.360 (n=50)
+  ret_insert2  acc 0.960 (n=50)
+  all          acc 0.773 (n=150)
+  retrieval by needle depth:
+    0.0-0.2  acc 0.760 (n=25)
+    0.2-0.4  acc 0.706 (n=34)
+    0.4-0.6  acc 0.727 (n=22)
+    0.6-0.8  acc 0.891 (n=46)
+    0.8-1.0  acc 0.696 (n=23)
+  mean KV cache 113.4 MiB, mean 17.51 s/question
+vnbench_f32gates_s0.5_f64.jsonl
+  ret_edit1    acc 1.000 (n=50)
+  ret_insert1  acc 0.360 (n=50)
+  ret_insert2  acc 0.960 (n=50)
+  all          acc 0.773 (n=150)
+  retrieval by needle depth:
+    0.0-0.2  acc 0.760 (n=25)
+    0.2-0.4  acc 0.706 (n=34)
+    0.4-0.6  acc 0.727 (n=22)
+    0.6-0.8  acc 0.891 (n=46)
+    0.8-1.0  acc 0.696 (n=23)
+  mean KV cache 76.9 MiB, mean 18.17 s/question
+vnbench_f32gates_s0.75_f64.jsonl
+  ret_edit1    acc 0.620 (n=50)
+  ret_insert1  acc 0.320 (n=50)
+  ret_insert2  acc 0.500 (n=50)
+  all          acc 0.480 (n=150)
+  retrieval by needle depth:
+    0.0-0.2  acc 0.440 (n=25)
+    0.2-0.4  acc 0.294 (n=34)
+    0.4-0.6  acc 0.500 (n=22)
+    0.6-0.8  acc 0.565 (n=46)
+    0.8-1.0  acc 0.609 (n=23)
+  mean KV cache 40.3 MiB, mean 18.87 s/question
+vnbench_f32gates_s0.875_f64.jsonl
+  ret_edit1    acc 0.220 (n=50)
+  ret_insert1  acc 0.220 (n=50)
+  ret_insert2  acc 0.240 (n=50)
+  all          acc 0.227 (n=150)
+  retrieval by needle depth:
+    0.0-0.2  acc 0.160 (n=25)
+    0.2-0.4  acc 0.235 (n=34)
+    0.4-0.6  acc 0.182 (n=22)
+    0.6-0.8  acc 0.217 (n=46)
+    0.8-1.0  acc 0.348 (n=23)
+  mean KV cache 22.0 MiB, mean 19.20 s/question
+vnbench_f32gates_s1.0_f64.jsonl
+  ret_edit1    acc 0.160 (n=50)
+  ret_insert1  acc 0.240 (n=50)
+  ret_insert2  acc 0.200 (n=50)
+  all          acc 0.200 (n=150)
+  retrieval by needle depth:
+    0.0-0.2  acc 0.200 (n=25)
+    0.2-0.4  acc 0.176 (n=34)
+    0.4-0.6  acc 0.227 (n=22)
+    0.6-0.8  acc 0.152 (n=46)
+    0.8-1.0  acc 0.304 (n=23)
+  mean KV cache 3.8 MiB, mean 19.47 s/question
+[12-01 08:02:50] D: text replay
+[12-01 09:28:42] D: replay exit 0 | step 990: loss 0.4412 distill 0.0646 reg 0.753 | gates <0.1: 3 >0.9: 21 | head swaps s0.25:2 s0.5:2 s0.75:0
+final gates max abs diff: 0.0
+top heads identical at s0.25: True
+top heads identical at s0.5: True
+top heads identical at s0.75: True
+original log steps compared: [0, 10, 20, 30, 40, 50, 60]; mismatches: []
+[12-01 09:28:43] ALL DONE

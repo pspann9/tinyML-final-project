@@ -70,9 +70,30 @@ class Attention(nn.Module):
     
 
 class DuoAttention(Attention):
+    """Attention split into retrieval heads (full KV cache) and streaming heads
+    (attention sinks + a window of recent tokens), as in DuoAttention.
+
+    Like the paper, the projection weights are reordered once, when the
+    retrieval heads are set, so each kind of head sits in one contiguous block:
+    the forward pass slices the heads apart instead of gathering them, and the
+    attention output already matches o_proj's (reordered) input columns.
+
+    `_kv_order[p]` is the original KV head stored at position p of q/k/v_proj's
+    output rows and o_proj's input columns (each KV head carries its group of
+    query heads). `_retrieval_first` says whether the retrieval block comes
+    first or last. The weights are only permuted when the retrieval heads are
+    not already one block at either end, so with 2 KV heads (OneVision-0.5B)
+    they are never copied. Call `restore_head_order` before using the
+    projections anywhere else (set_duo_attention does this when switching off):
+    while reordered, don't save, load, shard or train the weights, since head
+    indices in them no longer match the original model's.
+    """
+
     def __init__(self, config: ModelConfig):
         super().__init__(config)
         self.retrieval_heads = tuple(range(self.n_kv_heads))
+        self._kv_order = tuple(range(self.n_kv_heads))
+        self._retrieval_first = True
         self.sink_size = 64
         self.recent_size = 256
 
@@ -80,11 +101,33 @@ class DuoAttention(Attention):
     def num_ret_heads(self) -> int:
         return len(self.retrieval_heads)
 
+    @property
+    def is_reordered(self) -> bool:
+        return self._kv_order != tuple(range(self.n_kv_heads))
+
     def set_retrieval_heads(self, heads):
         heads = tuple(sorted(int(h) for h in heads))
         if len(set(heads)) != len(heads) or any(h < 0 or h >= self.n_kv_heads for h in heads):
             raise ValueError(f"retrieval heads must be unique KV head indices")
+        new_order, retrieval_first = head_layout(self._kv_order, heads)
+        if new_order is not None:
+            self._reorder(new_order)  # may raise; then nothing has changed
+        self._retrieval_first = retrieval_first
         self.retrieval_heads = heads
+
+    def restore_head_order(self):
+        """Put the weights back in the original head order."""
+        if self.is_reordered:
+            self._reorder(tuple(range(self.n_kv_heads)))
+
+    def _reorder(self, new_order):
+        # Build every permuted array before assigning any, so a failure (e.g. a
+        # quantization group straddling two heads) leaves the layer untouched.
+        updates = permuted_projections(self, self._kv_order, new_order)
+        for proj, params in updates:
+            proj.update(params)
+        mx.eval([params for _, params in updates])
+        self._kv_order = tuple(new_order)
 
     def __call__(
         self,
@@ -104,35 +147,34 @@ class DuoAttention(Attention):
         queries = self.rope(queries, offset=offset)
         keys = self.rope(keys, offset=offset)
 
-        # TODO: Simpler approach then DuoAttention paper for rn.
-        # Need to do weight reordering when retrieveal heads are set.
-        # So move to method above this.
+        # Heads are stored as [retrieval | streaming] or [streaming | retrieval].
         group = self.n_heads // self.n_kv_heads
-        ret_kv = list(self.retrieval_heads)
-        str_kv = [h for h in range(self.n_kv_heads) if h not in ret_kv]
-        ret_q = [h * group + i for h in ret_kv for i in range(group)]
-        str_q = [h * group + i for h in str_kv for i in range(group)]
+        n_ret = self.num_ret_heads
+        n_str = self.n_kv_heads - n_ret
+        split = n_ret if self._retrieval_first else n_str
 
-        def heads(t, idx):
-            return mx.take(t, mx.array(idx), axis=1) if idx else None
+        def blocks(t, per_kv):
+            first, last = t[:, : split * per_kv], t[:, split * per_kv :]
+            return (first, last) if self._retrieval_first else (last, first)
 
-        q_r, k_r, v_r = heads(queries, ret_q), heads(keys, ret_kv), heads(values, ret_kv)
-        q_s, k_s, v_s = heads(queries, str_q), heads(keys, str_kv), heads(values, str_kv)
-
+        (q_r, q_s), (k_r, k_s), (v_r, v_s) = (
+            blocks(queries, group), blocks(keys, 1), blocks(values, 1)
+        )
+        if n_ret == 0:
+            q_r = k_r = v_r = None
+        if n_str == 0:
+            q_s = k_s = v_s = None
 
         retrieval_mask = mask
         if cache is not None:
             k_s, v_s, k_r, v_r = cache.update_and_fetch(k_s, v_s, k_r, v_r)
 
-        outputs, order = [], []
-        if ret_q:
-            outputs.append(
-                mx.fast.scaled_dot_product_attention(
-                    q_r, k_r, v_r, scale=self.scale, mask=retrieval_mask
-                )
+        out_r = out_s = None
+        if n_ret:
+            out_r = mx.fast.scaled_dot_product_attention(
+                q_r, k_r, v_r, scale=self.scale, mask=retrieval_mask
             )
-            order += ret_q
-        if str_q:
+        if n_str:
             if L == 1 and cache is not None:
                 # Decoding: the streaming cache holds exactly sink + recent
                 # tokens (in rotated order), all of them visible.
@@ -144,18 +186,84 @@ class DuoAttention(Attention):
                 out_s = streaming_attention(
                     q_s, k_s, v_s, self.scale, self.sink_size, self.recent_size
                 )
-            outputs.append(out_s)
-            order += str_q
 
-        output = mx.concatenate(outputs, axis=1) if len(outputs) > 1 else outputs[0]
-        if order != list(range(self.n_heads)):
-            restore = [0] * self.n_heads
-            for position, head in enumerate(order):
-                restore[head] = position
-            output = mx.take(output, mx.array(restore), axis=1)
+        if out_r is None or out_s is None:
+            output = out_s if out_r is None else out_r
+        elif self._retrieval_first:
+            output = mx.concatenate([out_r, out_s], axis=1)
+        else:
+            output = mx.concatenate([out_s, out_r], axis=1)
 
         output = output.transpose(0, 2, 1, 3).reshape(B, L, -1)
         return self.o_proj(output)
+
+
+def head_layout(current_order, heads):
+    """(new_order or None, retrieval_first) for putting `heads` in one block.
+
+    new_order is None when the retrieval heads already form a block at either
+    end of `current_order` (no weights need to move); otherwise retrieval heads
+    go first, each block in ascending original order, as in the paper.
+    """
+    heads = tuple(sorted(heads))
+    n_kv, n_ret = len(current_order), len(heads)
+    if set(current_order[:n_ret]) == set(heads):
+        return None, True
+    if set(current_order[n_kv - n_ret :]) == set(heads):
+        return None, False
+    streaming = tuple(h for h in range(n_kv) if h not in heads)
+    return heads + streaming, True
+
+
+def permuted_projections(attn, current_order, new_order):
+    """[(projection, permuted params)] taking `attn`'s q/k/v/o projections from
+    `current_order` to `new_order`. Nothing is assigned or evaluated, so this
+    doubles as a cheap check that the projections can be reordered."""
+    moves = [tuple(current_order).index(h) for h in new_order]
+    updates = [
+        (proj, _permute_head_blocks(proj, moves, axis=0))  # output rows (+ bias)
+        for proj in (attn.q_proj, attn.k_proj, attn.v_proj)
+    ]
+    updates.append((attn.o_proj, _permute_head_blocks(attn.o_proj, moves, axis=-1)))
+    return updates
+
+
+def _permute_head_blocks(module: nn.Module, moves, axis: int) -> dict:
+    """`module`'s parameters reordered along `axis` in len(moves) equal blocks,
+    one per KV head: block p of the result is block moves[p] of the input.
+
+    Works for nn.Linear and nn.QuantizedLinear. Along the output rows (axis 0)
+    every parameter (weight, bias, scales, biases) has one row per output
+    feature. Along the input columns (axis -1) the packed weight, scales and
+    biases each split evenly into per-head blocks only when no quantization
+    group or packed word straddles two heads, which is checked. An output bias
+    is not touched by an input-column permutation.
+    """
+    if not isinstance(module.get("weight"), mx.array):
+        # e.g. a LoRA wrapper, whose weights live in a sub-module: permuting
+        # only part of it would silently change the outputs.
+        raise ValueError(
+            f"can't reorder heads of a {type(module).__name__}; only Linear and "
+            "QuantizedLinear projections are supported (merge LoRA adapters first)"
+        )
+    n = len(moves)
+    names = ["weight", "scales", "biases"] if axis == -1 else ["weight", "bias", "scales", "biases"]
+    params = {}
+    for name in names:
+        arr = module.get(name)
+        if arr is None:
+            continue
+        size = arr.shape[axis]
+        if size % n:
+            raise ValueError(
+                f"can't reorder {type(module).__name__}.{name}: dimension {size} "
+                f"doesn't split into {n} per-head blocks (quantization group "
+                "straddles two heads)"
+            )
+        width = size // n
+        idx = mx.array([m * width + i for m in moves for i in range(width)])
+        params[name] = mx.take(arr, idx, axis=axis)
+    return params
 
 
 class TransformerBlock(nn.Module):

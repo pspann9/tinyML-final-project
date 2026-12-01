@@ -4,7 +4,7 @@ from pathlib import Path
 
 import mlx.core as mx
 
-from ..language import Attention, DuoAttention
+from ..language import Attention, DuoAttention, head_layout, permuted_projections
 
 # train.py saves gates to runs/<run_name>/gates.npy, e.g. runs/lam0.5/gates.npy
 RUNS_DIR = Path(__file__).resolve().parent / "runs"
@@ -32,16 +32,30 @@ def set_duo_attention(
             f"got {len(retrieval_heads)}"
         )
 
+    if enabled and retrieval_heads is not None:
+        # Check every layer first, so bad heads leave the model untouched.
+        n_kv = layers[0].self_attn.n_kv_heads
+        for heads in retrieval_heads:
+            heads = [int(h) for h in heads]
+            if len(set(heads)) != len(heads) or any(h < 0 or h >= n_kv for h in heads):
+                raise ValueError(f"retrieval heads must be unique KV head indices, got {heads}")
+        # Dry run of any weight reordering (lazy, nothing is computed), so a
+        # layer that can't be reordered fails before any layer has changed.
+        for layer, heads in zip(layers, retrieval_heads):
+            attn = layer.self_attn
+            current = attn._kv_order if isinstance(attn, DuoAttention) else tuple(range(n_kv))
+            new_order, _ = head_layout(current, [int(h) for h in heads])
+            if new_order is not None:
+                permuted_projections(attn, current, new_order)
+
     for i, layer in enumerate(layers):
         old = layer.self_attn
-        # Can siwth back and forth between original and 
-        # DuoAttenion version without reloading model
+        # Can switch back and forth between the original and the
+        # DuoAttention version without reloading the model.
+        if not enabled and isinstance(old, DuoAttention):
+            old.restore_head_order()  # the projections are shared below
         if enabled:
             attn = old if isinstance(old, DuoAttention) else DuoAttention(layer.args)
-            attn.sink_size = sink_size
-            attn.recent_size = recent_size
-            if retrieval_heads is not None:
-                attn.set_retrieval_heads(retrieval_heads[i])
         else:
             attn = old if type(old) is Attention else Attention(layer.args)
 
@@ -49,6 +63,14 @@ def set_duo_attention(
             for name in ("q_proj", "k_proj", "v_proj", "o_proj", "rope"):
                 setattr(attn, name, getattr(old, name))
             layer.self_attn = attn
+
+        # Only after the model's projections are in place: setting the heads
+        # may reorder the weights.
+        if enabled:
+            attn.sink_size = sink_size
+            attn.recent_size = recent_size
+            if retrieval_heads is not None:
+                attn.set_retrieval_heads(retrieval_heads[i])
         layer.use_duo = enabled
 
 

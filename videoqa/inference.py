@@ -30,6 +30,7 @@ from mlx_vlm.models.cache import cache_nbytes  # noqa: E402
 from mlx_vlm.models.qwen2.duoattention.head_selection import (  # noqa: E402
     set_duo_attention,
 )
+from mlx_vlm.models.qwen2.duoattention.prefill import chunked_prefill  # noqa: E402
 from mlx_vlm.prompt_utils import apply_chat_template  # noqa: E402
 from mlx_vlm.utils import prepare_inputs  # noqa: E402
 
@@ -66,13 +67,18 @@ def encode(model, processor, frames, prompt):
     return ids, embeds
 
 
-def answer(model, processor, frames, row):
-    """Returns (letter, logits per option, KV cache bytes while decoding, prompt tokens)."""
+def answer(model, processor, frames, row, chunk_size=None):
+    """Returns (letter, logits per option, KV cache bytes while decoding, prompt tokens).
+
+    chunk_size: pre-fill the prompt this many tokens at a time (None: one pass).
+    The answer is the same either way; chunking bounds memory and, with
+    DuoAttention, keeps the streaming heads' cost constant per chunk.
+    """
     ids, embeds = encode(model, processor, frames, chat_prompt(model, processor, build_question(row)))
 
     lm = model.language_model
     cache = lm.make_cache()
-    hidden = lm.model(ids, cache=cache, input_embeddings=embeds)[:, -1]
+    hidden = chunked_prefill(lm, ids, cache, input_embeddings=embeds, chunk_size=chunk_size)
     # Only project the last position: full logits at 10k tokens would be ~3 GB.
     if lm.config.tie_word_embeddings:
         logits = lm.model.embed_tokens.as_linear(hidden)[0]
@@ -84,8 +90,8 @@ def answer(model, processor, frames, row):
     option_logits = logits[mx.array(letter_ids)].astype(mx.float32)
     best = int(mx.argmax(option_logits))
 
-    # Streaming caches keep every prompt token until the first decode step
-    # trims them to sink + recent, so take one step before measuring.
+    # Measure after one decode step, as in earlier runs, so KV sizes stay
+    # comparable. (Pre-fill already pruned the streaming caches to sink + recent.)
     mx.eval(lm.model(mx.array([[letter_ids[best]]]), cache=cache))
     return letters[best], option_logits.tolist(), cache_nbytes(cache), ids.shape[1]
 
@@ -120,6 +126,7 @@ def main():
     p.add_argument("--duo-heads", default=None)
     p.add_argument("--sink-size", type=int, default=64)
     p.add_argument("--recent-size", type=int, default=256)
+    p.add_argument("--chunk-size", type=int, default=None, help="chunked pre-fill: tokens per chunk (default: whole prompt at once)")
     args = p.parse_args()
     frames_per_video = args.frames or DEFAULT_FRAMES[args.dataset]
 
@@ -158,7 +165,7 @@ def main():
             start = time.time()
             needles = row["needle_time"] if args.force_needles else ()
             frames = sample_frames(row["video_path"], frames_per_video, needles)
-            pred, logits, kv_bytes, tokens = answer(model, processor, frames, row)
+            pred, logits, kv_bytes, tokens = answer(model, processor, frames, row, args.chunk_size)
             result = {
                 "id": row["id"], "type": row["type"], "try": row["try"],
                 "depth": row["depth"], "frames": frames_per_video, "tokens": tokens,

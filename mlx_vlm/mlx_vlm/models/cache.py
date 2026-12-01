@@ -1023,6 +1023,24 @@ class DuoKVCache(_BaseCache):
         self.offset += num_new
         return k_s, v_s, k_r, v_r
 
+    def compact(self):
+        """Prune the streaming heads' cache to exactly sink + recent tokens.
+
+        A multi-token update leaves up to sink + recent - 1 + chunk tokens
+        (every query in the chunk needs its full window). Chunked prefill calls
+        this after each chunk so streaming memory stays constant, as in the
+        DuoAttention paper. The next update still sees every token it needs:
+        sink + recent >= the sink + recent - 1 that a new query can attend to.
+        """
+        s = self.streaming
+        if s.keys is None or s.keys.shape[2] <= s.max_size:
+            return
+        # A multi-token update leaves the buffer in temporal order.
+        keys, values = s._temporal_order(s.keys), s._temporal_order(s.values)
+        trim = keys.shape[2] - s.max_size
+        s.keys, s.values = s._trim(trim, keys), s._trim(trim, values)
+        s._idx = s.max_size
+
         
 
 class ArraysCache(_BaseCache):

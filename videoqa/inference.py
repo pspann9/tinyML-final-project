@@ -1,0 +1,178 @@
+"""Answer multiple-choice video questions with LLaVA-OneVision, with or without
+DuoAttention. Works for VNBench and NExT-QA.
+
+The answer is the option letter with the highest logit for the first answer
+token, so there is no text to parse.
+
+Run from the project root, e.g. trained heads at sparsity 0.5 on VNBench:
+  mlx_vlm/.venv/bin/python -m videoqa.inference --dataset vnbench --name vnbench_gates_s0.5 \
+    --sparsity 0.5 --gates mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/vnbench_lam0.5/gates.npy
+
+Leave out --sparsity/--gates/--duo-heads for the full attention baseline.
+--duo-heads takes a heads JSON (e.g. from head_selection --random) or inline
+JSON; '[]' makes every head streaming.
+"""
+
+import argparse
+import json
+import random
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "mlx_vlm"))
+
+import mlx.core as mx  # noqa: E402
+
+from mlx_vlm import load  # noqa: E402
+from mlx_vlm.models.cache import cache_nbytes  # noqa: E402
+from mlx_vlm.models.qwen2.duoattention.head_selection import (  # noqa: E402
+    set_duo_attention,
+)
+from mlx_vlm.prompt_utils import apply_chat_template  # noqa: E402
+from mlx_vlm.utils import prepare_inputs  # noqa: E402
+
+from videoqa.frames import sample_frames  # noqa: E402
+from videoqa.nextqa.dataset import load_nextqa  # noqa: E402
+from videoqa.vnbench.dataset import RETRIEVAL, load_vnbench  # noqa: E402
+
+MODEL_ID = "llava-hf/llava-onevision-qwen2-0.5b-ov-hf"
+RESULTS_DIR = ROOT / "results"
+LETTERS = "ABCDE"
+DEFAULT_FRAMES = {"vnbench": 64, "nextqa": 32}
+
+
+def build_question(row):
+    options = "\n".join(f"{l}. {o}" for l, o in zip(LETTERS, row["options"]))
+    return (
+        f"{row['question']}\n{options}\n"
+        "Answer with the option's letter from the given choices directly."
+    )  # same wording as the official VNBench script
+
+
+def chat_prompt(model, processor, question):
+    """The chat-formatted prompt, ending where the assistant's answer starts."""
+    return apply_chat_template(processor, model.config, question, video="video")
+
+
+def encode(model, processor, frames, prompt):
+    """Token ids and input embeddings (video features spliced in) for one prompt."""
+    inputs = prepare_inputs(processor, videos=[frames], prompts=prompt)
+    ids = inputs["input_ids"]
+    embeds = model.get_input_embeddings(
+        ids, pixel_values_videos=inputs["pixel_values_videos"]
+    ).inputs_embeds
+    return ids, embeds
+
+
+def answer(model, processor, frames, row):
+    """Returns (letter, logits per option, KV cache bytes while decoding, prompt tokens)."""
+    ids, embeds = encode(model, processor, frames, chat_prompt(model, processor, build_question(row)))
+
+    lm = model.language_model
+    cache = lm.make_cache()
+    hidden = lm.model(ids, cache=cache, input_embeddings=embeds)[:, -1]
+    # Only project the last position: full logits at 10k tokens would be ~3 GB.
+    if lm.config.tie_word_embeddings:
+        logits = lm.model.embed_tokens.as_linear(hidden)[0]
+    else:
+        logits = lm.lm_head(hidden)[0]
+
+    letters = LETTERS[: len(row["options"])]
+    letter_ids = [processor.tokenizer.encode(l, add_special_tokens=False)[0] for l in letters]
+    option_logits = logits[mx.array(letter_ids)].astype(mx.float32)
+    best = int(mx.argmax(option_logits))
+
+    # Streaming caches keep every prompt token until the first decode step
+    # trims them to sink + recent, so take one step before measuring.
+    mx.eval(lm.model(mx.array([[letter_ids[best]]]), cache=cache))
+    return letters[best], option_logits.tolist(), cache_nbytes(cache), ids.shape[1]
+
+
+def load_rows(dataset, split, tasks=None, tries=(0,)):
+    if dataset == "vnbench":
+        return load_vnbench(split, tasks=tasks or RETRIEVAL, tries=tries)
+    return load_nextqa(split)
+
+
+def parse_heads(value, num_layers):
+    path = Path(value)
+    heads = json.loads(path.read_text() if path.is_file() else value)
+    if all(isinstance(h, int) for h in heads):  # one list for every layer
+        heads = [heads] * num_layers
+    return heads
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--dataset", choices=["vnbench", "nextqa"], required=True)
+    p.add_argument("--name", required=True, help="output: results/<dataset>/<name>_f<frames>.jsonl")
+    p.add_argument("--split", default="test")
+    p.add_argument("--model", default=MODEL_ID)
+    p.add_argument("--frames", type=int, default=None, help="default: 64 for vnbench, 32 for nextqa")
+    p.add_argument("--tasks", nargs="+", default=None, help="vnbench only (default: the 3 retrieval tasks)")
+    p.add_argument("--tries", type=int, nargs="+", default=[0], help="vnbench only: 0 1 2 3 for the official 4-try score")
+    p.add_argument("--limit", type=int, default=None, help="a fixed random subset of N questions")
+    p.add_argument("--force-needles", action="store_true", help="move sampled frames onto needles (default: plain even sampling, the official protocol)")
+    p.add_argument("--sparsity", type=float, default=None)
+    p.add_argument("--gates", default=None)
+    p.add_argument("--duo-heads", default=None)
+    p.add_argument("--sink-size", type=int, default=64)
+    p.add_argument("--recent-size", type=int, default=256)
+    args = p.parse_args()
+    frames_per_video = args.frames or DEFAULT_FRAMES[args.dataset]
+
+    model, processor = load(args.model)
+    lm = model.language_model
+    duo = args.sparsity is not None or args.duo_heads is not None
+    set_duo_attention(
+        lm,
+        duo,
+        retrieval_heads=parse_heads(args.duo_heads, len(lm.layers)) if args.duo_heads else None,
+        sink_size=args.sink_size,
+        recent_size=args.recent_size,
+        sparsity=args.sparsity,
+        gates_path=args.gates,
+    )
+    if duo:
+        kept = sum(layer.self_attn.num_ret_heads for layer in lm.layers)
+        print(f"DuoAttention: {kept}/{len(lm.layers) * lm.layers[0].self_attn.n_kv_heads} retrieval heads")
+    else:
+        print("Full attention")
+
+    rows = load_rows(args.dataset, args.split, args.tasks, args.tries)
+    if args.limit:  # same subset every run, so configs answer the same questions
+        rows = random.Random(0).sample(rows, min(args.limit, len(rows)))
+    out = RESULTS_DIR / args.dataset / f"{args.name}_f{frames_per_video}.jsonl"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    done = set()
+    if out.exists():  # resume: skip rows already answered
+        done = {(r["id"], r["try"]) for r in map(json.loads, out.read_text().splitlines())}
+
+    correct = total = 0
+    with open(out, "a") as f:
+        for n, row in enumerate(rows, 1):
+            if (row["id"], row["try"]) in done:
+                continue
+            start = time.time()
+            needles = row["needle_time"] if args.force_needles else ()
+            frames = sample_frames(row["video_path"], frames_per_video, needles)
+            pred, logits, kv_bytes, tokens = answer(model, processor, frames, row)
+            result = {
+                "id": row["id"], "type": row["type"], "try": row["try"],
+                "depth": row["depth"], "frames": frames_per_video, "tokens": tokens,
+                "gt": row["answer"], "pred": pred, "logits": logits,
+                "kv_bytes": kv_bytes, "seconds": round(time.time() - start, 2),
+            }  # fmt: skip
+            f.write(json.dumps(result) + "\n")
+            f.flush()
+            correct += pred == row["answer"]
+            total += 1
+            print(f"[{n}/{len(rows)}] {row['type']} {pred}/{row['answer']} "
+                  f"acc {correct / total:.3f} {result['seconds']}s", flush=True)  # fmt: skip
+    print(f"wrote {out}")
+
+
+if __name__ == "__main__":
+    main()

@@ -45,7 +45,49 @@ def load_checkpoint(path, optimizer):
     return gates, int(metadata["step"])
 
 
-def train_gates(num_steps=1000, lr=0.1, reg_weight=0.05, run_name=None, resume=False, save_every=50):
+def text_samples(model, processor):
+    """Synthetic passkey samples. Returns sample(step) -> (ids, None, n), where
+    n is how many final tokens to distill on."""
+    ds = MultiplePasskeyRetrievalDataset(
+        load_haystack(DATA_DIR / "PaulGrahamEssays.jsonl"),
+        processor.tokenizer,
+        context_length_min=1024,
+        context_length_max=4096,
+        depth_ratio_num_intervals=20,
+        min_depth_ratio=0.0,
+        max_depth_ratio=1.0,
+        seed=0,
+    )
+    drawn = 0
+
+    def sample(step):
+        nonlocal drawn
+        # Each draw picks new random passkeys, so on resume draw (and discard)
+        # the earlier samples first to get the same passkeys as a straight run.
+        while drawn < step:
+            ds[drawn % len(ds)]
+            drawn += 1
+        s = ds[step % len(ds)]
+        drawn = step + 1
+        return s["input_ids"][None], None, (s["labels"] != IGNORE_INDEX).sum().item()
+
+    return sample
+
+
+def train_gates(
+    num_steps=1000,
+    lr=0.1,
+    reg_weight=0.05,
+    run_name=None,
+    resume=False,
+    save_every=50,
+    model_id=MODEL_ID,
+    make_samples=text_samples,
+):
+    """make_samples(model, processor) must return sample(step) -> (ids,
+    input_embeddings or None, n): one training example for that step, where the
+    last n tokens are the ones distilled. videoqa/train_gates.py passes video
+    samples here."""
     run_dir = RUNS_DIR / (run_name or f"lam{reg_weight:g}")
     run_dir.mkdir(parents=True, exist_ok=True)
     checkpoint_path = run_dir / "checkpoint.safetensors"
@@ -60,25 +102,15 @@ def train_gates(num_steps=1000, lr=0.1, reg_weight=0.05, run_name=None, resume=F
         with open(log_path, "a") as f:
             f.write(line + "\n")
 
-    log(f"run {run_dir.name}: steps={num_steps} lr={lr} reg_weight={reg_weight}")
-    model, processor = load(MODEL_ID)
+    log(f"run {run_dir.name}: model={model_id} steps={num_steps} lr={lr} reg_weight={reg_weight}")
+    model, processor = load(model_id)
     lm = model.language_model
     gates = mx.ones((len(lm.layers), lm.layers[0].self_attn.n_kv_heads))
+    sample = make_samples(model, processor)
 
-    ds = MultiplePasskeyRetrievalDataset(
-        load_haystack(DATA_DIR / "PaulGrahamEssays.jsonl"),
-        processor.tokenizer,
-        context_length_min=1024,
-        context_length_max=4096,
-        depth_ratio_num_intervals=20,
-        min_depth_ratio=0.0,
-        max_depth_ratio=1.0,
-        seed=0,
-    )
-
-    def loss_fn(gates, ids, teacher):
+    def loss_fn(gates, ids, embeds, teacher):
         n = teacher.shape[1]
-        student = gated_forward(lm, ids, gates)[:, -n:]
+        student = gated_forward(lm, ids, gates, input_embeddings=embeds)[:, -n:]
         return duo_loss(teacher, student, mx.ones((1, n)), gates, reg_weight)
 
     loss_and_grad = mx.value_and_grad(loss_fn)  # gradients for the gates only
@@ -87,18 +119,16 @@ def train_gates(num_steps=1000, lr=0.1, reg_weight=0.05, run_name=None, resume=F
     start = 0
     if resume:
         gates, start = load_checkpoint(checkpoint_path, optimizer)
-        for step in range(start):
-            ds[step % len(ds)]
         log(f"resumed from step {start}")
 
     for step in range(start, num_steps):
-        sample = ds[step % len(ds)]
-        ids = sample["input_ids"][None]
-        n = (sample["labels"] != IGNORE_INDEX).sum().item()
+        ids, embeds, n = sample(step)
+        if embeds is not None:
+            embeds = mx.stop_gradient(embeds)
 
         gates = mx.clip(gates, 0.0, 1.0)
-        teacher = mx.stop_gradient(lm.model(ids)[:, -n:])
-        (loss, distill, reg), grad = loss_and_grad(gates, ids, teacher)
+        teacher = mx.stop_gradient(lm.model(ids, input_embeddings=embeds)[:, -n:])
+        (loss, distill, reg), grad = loss_and_grad(gates, ids, embeds, teacher)
         gates = optimizer.apply_gradients({"g": grad}, {"g": gates})["g"]
         mx.eval(gates, optimizer.state)
 
@@ -106,7 +136,7 @@ def train_gates(num_steps=1000, lr=0.1, reg_weight=0.05, run_name=None, resume=F
             g = mx.clip(gates, 0.0, 1.0)
             log(
                 f"step {step}: loss {loss.item():.4f} distill {distill.item():.4f} "
-                f"reg {reg.item():.3f}"
+                f"reg {reg.item():.3f} | gates "
                 f"<0.1: {(g < 0.1).sum().item()} >0.9: {(g > 0.9).sum().item()}"
             )
         if (step + 1) % save_every == 0:
@@ -128,7 +158,12 @@ if __name__ == "__main__":
     parser.add_argument("--reg-weight", type=float, default=0.05, help="lambda for the L1 gate penalty")
     parser.add_argument("--run-name", default=None, help="output folder under runs/ (default: lam<reg-weight>)")
     parser.add_argument("--resume", action="store_true", help="continue from runs/<run-name>/checkpoint.safetensors")
+    parser.add_argument("--model", default=MODEL_ID)
     args = parser.parse_args()
     train_gates(
-        num_steps=args.steps, reg_weight=args.reg_weight, run_name=args.run_name, resume=args.resume
+        num_steps=args.steps,
+        reg_weight=args.reg_weight,
+        run_name=args.run_name,
+        resume=args.resume,
+        model_id=args.model,
     )

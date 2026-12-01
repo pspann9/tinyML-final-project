@@ -12,7 +12,9 @@ like the passkey training in duoattention/train.py, which this reuses.
 Run from the project root (runs are saved in duoattention/runs/<run-name>):
   caffeinate -i mlx_vlm/.venv/bin/python -u -m videoqa.train_gates \
     --dataset vnbench --reg-weight 0.5
-Add --resume (with the same --dataset/--reg-weight/--run-name) to continue.
+A checkpoint is saved every --save-every steps (default 10), so a run can be
+stopped with Ctrl+C at any point; add --resume (with the same --dataset,
+--frames, --reg-weight and --run-name) to continue from the last checkpoint.
 """
 
 import argparse
@@ -69,7 +71,8 @@ def main():
     p.add_argument("--steps", type=int, default=1000)
     p.add_argument("--reg-weight", type=float, default=0.5)
     p.add_argument("--run-name", default=None, help="default: <dataset>_lam<reg-weight>")
-    p.add_argument("--resume", action="store_true")
+    p.add_argument("--resume", action="store_true", help="continue from the last checkpoint")
+    p.add_argument("--save-every", type=int, default=10, help="checkpoint every N steps")
     p.add_argument("--model", default=MODEL_ID)
     args = p.parse_args()
 
@@ -84,6 +87,7 @@ def main():
         reg_weight=args.reg_weight,
         run_name=args.run_name or f"{args.dataset}_lam{args.reg_weight:g}",
         resume=args.resume,
+        save_every=args.save_every,
         model_id=args.model,
         make_samples=video_samples(rows, args.frames),
     )

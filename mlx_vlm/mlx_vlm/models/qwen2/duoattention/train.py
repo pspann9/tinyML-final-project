@@ -80,7 +80,7 @@ def train_gates(
     reg_weight=0.05,
     run_name=None,
     resume=False,
-    save_every=50,
+    save_every=10,
     model_id=MODEL_ID,
     make_samples=text_samples,
 ):

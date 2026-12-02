@@ -1,0 +1,111 @@
+[12-01 20:53:25] waiting for scripts/eval_7b_tim.sh to finish and the GPU to be free
+/Users/parker/tinyML-final-project/scripts/eval_7b_textgates_video.sh: line 28: 76240 Terminated: 15          sleep 60
+[12-01 20:55:46] waiting for the GPU to be free
+[12-01 20:55:46] NIAH 7b_textgates_s0.25 start
+[12-01 21:59:47] NIAH 7b_textgates_s0.25 done | [90/90] niah_multikey_3 16384 depth 1.00 MISS acc 0.886 79.46s
+[12-01 21:59:47] VNBench 7b_textgates_s0.5 start
+[12-02 01:24:36] VNBench 7b_textgates_s0.5 done | [150/150] ret_insert2 A/A acc 0.833 71.15s
+[12-02 01:24:36] VNBench 7b_textgates_s0.75 start
+[12-02 04:18:04] VNBench 7b_textgates_s0.75 done | [150/150] ret_insert2 B/A acc 0.700 64.94s
+[12-02 04:18:04] VNBench 7b_textgates_s0.25 start
+[12-02 07:05:49] VNBench 7b_textgates_s0.25 done | [150/150] ret_insert2 A/A acc 0.873 67.46s
+7b_full.jsonl
+  accuracy               4096     8192    16384      all
+  niah_multikey_2       1.000    1.000    0.800    0.933 (n=30)
+  niah_multikey_3       0.800    0.800    0.400    0.667 (n=30)
+  niah_single_1         1.000    1.000    1.000    1.000 (n=30)
+  all                   0.933    0.933    0.733    0.867 (n=90)
+  (RULER's looser score, value anywhere in the output: 0.867)
+  depth                  4096     8192    16384
+  0.0-0.2               1.000    1.000    1.000
+  0.2-0.4               1.000    1.000    0.667
+  0.4-0.6               1.000    1.000    0.833
+  0.6-0.8               0.667    0.833    0.500
+  0.8-1.0               1.000    0.833    0.667
+  4096 tokens: mean KV cache 224.9 MiB, mean 52.09 s/prompt
+  8192 tokens: mean KV cache 448.5 MiB, mean 32.66 s/prompt
+  16384 tokens: mean KV cache 896.5 MiB, mean 78.52 s/prompt
+7b_textgates_s0.25.jsonl
+  accuracy               4096     8192    16384      all
+  niah_multikey_2       1.000    1.000    0.800    0.933 (n=30)
+  niah_multikey_3       1.000    0.700    0.600    0.767 (n=30)
+  niah_single_1         1.000    1.000    1.000    1.000 (n=30)
+  all                   1.000    0.900    0.800    0.900 (n=90)
+  (RULER's looser score, value anywhere in the output: 0.900)
+  depth                  4096     8192    16384
+  0.0-0.2               1.000    1.000    1.000
+  0.2-0.4               1.000    0.833    0.667
+  0.4-0.6               1.000    0.833    1.000
+  0.6-0.8               1.000    0.833    0.667
+  0.8-1.0               1.000    1.000    0.667
+  4096 tokens: mean KV cache 173.1 MiB, mean 17.50 s/prompt
+  8192 tokens: mean KV cache 340.7 MiB, mean 34.85 s/prompt
+  16384 tokens: mean KV cache 676.4 MiB, mean 82.30 s/prompt
+7b_textgates_s0.5.jsonl
+  accuracy               4096     8192    16384      all
+  niah_multikey_2       0.900    0.900    0.800    0.867 (n=30)
+  niah_multikey_3       0.800    0.700    0.700    0.733 (n=30)
+  niah_single_1         1.000    1.000    1.000    1.000 (n=30)
+  all                   0.900    0.867    0.833    0.867 (n=90)
+  (RULER's looser score, value anywhere in the output: 0.867)
+  depth                  4096     8192    16384
+  0.0-0.2               1.000    1.000    1.000
+  0.2-0.4               0.833    0.833    0.667
+  0.4-0.6               0.833    0.833    1.000
+  0.6-0.8               1.000    1.000    0.667
+  0.8-1.0               0.833    0.667    0.833
+  4096 tokens: mean KV cache 121.5 MiB, mean 15.03 s/prompt
+  8192 tokens: mean KV cache 233.0 MiB, mean 30.65 s/prompt
+  16384 tokens: mean KV cache 457.0 MiB, mean 75.21 s/prompt
+7b_textgates_s0.75.jsonl
+  accuracy               4096     8192    16384      all
+  niah_multikey_2       0.800    0.500    0.200    0.500 (n=30)
+  niah_multikey_3       0.200    0.100    0.200    0.167 (n=30)
+  niah_single_1         1.000    1.000    1.000    1.000 (n=30)
+  all                   0.667    0.533    0.467    0.556 (n=90)
+  (RULER's looser score, value anywhere in the output: 0.578)
+  depth                  4096     8192    16384
+  0.0-0.2               0.833    0.667    0.667
+  0.2-0.4               0.500    0.333    0.333
+  0.4-0.6               0.667    0.333    0.333
+  0.6-0.8               0.500    0.500    0.333
+  0.8-1.0               0.833    0.833    0.667
+  4096 tokens: mean KV cache 69.4 MiB, mean 14.74 s/prompt
+  8192 tokens: mean KV cache 125.2 MiB, mean 29.84 s/prompt
+  16384 tokens: mean KV cache 237.1 MiB, mean 71.60 s/prompt
+7b_textgates_s0.25_f64.jsonl
+  ret_edit1    acc 1.000 (n=50)
+  ret_insert1  acc 0.620 (n=50)
+  ret_insert2  acc 1.000 (n=50)
+  all          acc 0.873 (n=150)
+  retrieval by needle depth:
+    0.0-0.2  acc 0.840 (n=25)
+    0.2-0.4  acc 0.882 (n=34)
+    0.4-0.6  acc 0.909 (n=22)
+    0.6-0.8  acc 0.891 (n=46)
+    0.8-1.0  acc 0.826 (n=23)
+  mean KV cache 529.4 MiB, mean 67.03 s/question
+7b_textgates_s0.5_f64.jsonl
+  ret_edit1    acc 1.000 (n=50)
+  ret_insert1  acc 0.500 (n=50)
+  ret_insert2  acc 1.000 (n=50)
+  all          acc 0.833 (n=150)
+  retrieval by needle depth:
+    0.0-0.2  acc 0.840 (n=25)
+    0.2-0.4  acc 0.853 (n=34)
+    0.4-0.6  acc 0.818 (n=22)
+    0.6-0.8  acc 0.891 (n=46)
+    0.8-1.0  acc 0.696 (n=23)
+  mean KV cache 358.8 MiB, mean 81.87 s/question
+7b_textgates_s0.75_f64.jsonl
+  ret_edit1    acc 0.960 (n=50)
+  ret_insert1  acc 0.300 (n=50)
+  ret_insert2  acc 0.840 (n=50)
+  all          acc 0.700 (n=150)
+  retrieval by needle depth:
+    0.0-0.2  acc 0.680 (n=25)
+    0.2-0.4  acc 0.676 (n=34)
+    0.4-0.6  acc 0.682 (n=22)
+    0.6-0.8  acc 0.804 (n=46)
+    0.8-1.0  acc 0.565 (n=23)
+  mean KV cache 188.1 MiB, mean 69.34 s/question

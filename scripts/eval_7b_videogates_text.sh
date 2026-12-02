@@ -2,7 +2,8 @@
 # Cross-modality eval on the 4-bit LLaVA-OneVision-7B: Tim's video-trained
 # gates (runs/7b_vnbench_f32_lam0.5) on NIAH text, 10 prompts per task x
 # length (as the 7B text-gate runs), at s0.5, s0.75, s0.25 (50/25/75%
-# retrieval heads). Waits for scripts/eval_7b_textgates_video.sh to finish.
+# retrieval heads); outputs 7b_videogates_run2_s* (Tim ran the same
+# config as 7b_videogates_s*). Waits for scripts/eval_7b_textgates_video.sh to finish.
 # Each config is skipped if done and resumed if partly done.
 # A LaunchAgent (com.tinyml.eval-7b-videogates-text) reruns this at login
 # until it finishes, and 5 min after it exits with an error.
@@ -29,14 +30,14 @@ while [ -f $PREV_PLIST ] || [ -d $P/results/.eval-7b-textgates-video.lock ] || b
 
 ok=1
 for s in 0.5 0.75 0.25; do
-  name=7b_videogates_s$s
+  name=7b_videogates_run2_s$s
   say "NIAH $name start"
   $PY -u -m textqa.inference --name $name --model $MODEL --samples 10 --sparsity $s --gates $VIDEO_GATES \
     >> results/niah/$name.log 2>&1 || ok=0
   say "NIAH $name done | $(grep -E '^\[' results/niah/$name.log | tail -1)"
 done
 
-$PY -m textqa.evaluate results/niah/7b_full.jsonl results/niah/7b_textgates_s*.jsonl results/niah/7b_videogates_s*.jsonl
+$PY -m textqa.evaluate results/niah/7b_full.jsonl results/niah/7b_textgates_s*.jsonl results/niah/7b_videogates_run2_s*.jsonl
 if [ $ok = 1 ]; then
   rm -f $PLIST; launchctl bootout gui/$(id -u)/com.tinyml.eval-7b-videogates-text 2>/dev/null
   say "ALL DONE (login item removed)"

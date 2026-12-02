@@ -11,3 +11,4 @@ step 70: loss 0.0501 distill 0.0043 reg 0.916 | gates <0.1: 2 >0.9: 87 | head sw
 step 80: loss 0.0486 distill 0.0027 reg 0.918 | gates <0.1: 2 >0.9: 87 | head swaps s0.25:3 s0.5:9 s0.75:9
 step 90: loss 0.0477 distill 0.0018 reg 0.919 | gates <0.1: 2 >0.9: 85 | head swaps s0.25:4 s0.5:7 s0.75:5
 step 100: loss 0.0473 distill 0.0018 reg 0.909 | gates <0.1: 2 >0.9: 82 | head swaps s0.25:1 s0.5:7 s0.75:7
+step 110: loss 0.0489 distill 0.0035 reg 0.907 | gates <0.1: 2 >0.9: 84 | head swaps s0.25:1 s0.5:7 s0.75:10

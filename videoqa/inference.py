@@ -123,6 +123,10 @@ def main():
     args = p.parse_args()
     frames_per_video = args.frames or DEFAULT_FRAMES[args.dataset]
 
+    # MLX otherwise keeps freed buffers cached; on the 4-bit 7B that pushes a
+    # 16 GB Mac into swap. Results unchanged.
+    mx.set_cache_limit(1 << 30)
+
     model, processor = load(args.model)
     lm = model.language_model
     duo = args.sparsity is not None or args.duo_heads is not None

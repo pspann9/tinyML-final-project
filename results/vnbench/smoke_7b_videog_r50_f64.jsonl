@@ -1,0 +1,1 @@
+{"id": "4775972536_ret_insert2", "type": "ret_insert1", "try": 0, "depth": 0.5682074408117249, "frames": 64, "tokens": 12618, "gt": "B", "pred": "B", "logits": [19.171875, 26.515625, 19.078125, 19.5], "kv_bytes": 376176640, "seconds": 49.66}

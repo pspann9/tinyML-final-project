@@ -238,3 +238,7 @@ __pycache__/
 # Generated data
 data/vnbench
 docs/
+
+# job lock folders from scripts/*.sh
+.lock/
+*.lock/

@@ -1,0 +1,8 @@
+[12-01 14:07:20] 1: waiting for the 7B NIAH eval to finish and the GPU to be free
+/Users/parker/tinyML-final-project/scripts/train_7b_video.sh: line 35: 58611 Terminated: 15          sleep 60
+[12-01 14:10:15] 1: waiting for the 7B NIAH eval to finish and the GPU to be free
+/Users/parker/tinyML-final-project/scripts/train_7b_video.sh: line 38: 61041 Terminated: 15          sleep 60
+[12-01 14:14:19] 1: waiting for the 7B NIAH eval to finish and the GPU to be free
+[12-01 16:46:31] 2: probe start: 32 frames, 4 steps on the longest prompts
+[12-01 16:54:48] 2: 32 frames: peak 8.62 GiB, 123.0 s/step -> about 6.8 h for 200 steps
+[12-01 16:54:48] 3: training vnbench_7b_f32_lr0.02_lam0.05 

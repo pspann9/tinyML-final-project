@@ -1,0 +1,11 @@
+run _memprobe_vnbench_f32: model=/Users/parker/models/llava-onevision-qwen2-7b-ov-4bit steps=4 lr=0.1 reg_weight=0.5
+step 0: loss 0.5000 distill 0.0000 reg 1.000 | gates <0.1: 0 >0.9: 112 | head swaps s0.25:0 s0.5:0 s0.75:0
+saved /Users/parker/tinyML-final-project/mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/_memprobe_vnbench_f32/gates.npy
+array([[0.624289, 0.600045, 0.669268, 0.609782],
+       [0.62492, 0.822424, 0.605683, 0.621291],
+       [0.906056, 0.619474, 0.684127, 0.63301],
+       ...,
+       [0.600783, 0.728058, 0.600766, 0.614555],
+       [0.940969, 0.607072, 0.8038, 0.668958],
+       [0.842038, 0.601254, 0.74086, 0.666582]], dtype=float32)
+RESULT vnbench f32: tokens(total,distilled)=[(6374, 98), (6374, 98), (6374, 98), (6374, 98)] peak=8.62 GiB sec/step=123.0

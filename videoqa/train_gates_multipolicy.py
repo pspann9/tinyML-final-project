@@ -104,10 +104,10 @@ def text_samples(processor, context_min, context_max):
     return sample
 
 
-def r_set(spec, params, tau, budget):
-    """(layer, head) pairs that get R at `budget` (64-frame costs)."""
-    p_type, p_param = spec.probs(params, tau)
-    names, _ = hard_assignment(spec, p_type.tolist(), {t: v.tolist() for t, v in p_param.items()}, budget)
+def r_set(spec, params, budget):
+    """(layer, head) pairs that get R at `budget` (64-frame costs), ranked by
+    the tie-free logit margin (as the final hard assignment)."""
+    names, _ = hard_assignment(spec, spec.log_weights(params, 1.0), budget)
     return {(l, h) for l, row in enumerate(names) for h, n in enumerate(row) if n == "R"}
 
 
@@ -117,6 +117,8 @@ def save_probs(path, spec, params, tau):
         "tau": tau, "policies": [p.name for p in spec.policies], "types": spec.types,
         "options": {t: [spec.policies[i].name for i in idx] for t, idx in spec.options.items()},
         "p_type": p_type.tolist(), "p_param": {t: v.tolist() for t, v in p_param.items()},
+        # From the logits (tau = 1): tie-free ranking and comparable margins.
+        "log_w_tau1": spec.log_weights(params, 1.0).tolist(),
     }))  # fmt: skip
 
 
@@ -187,7 +189,7 @@ def train(args):
     params = spec.init(nl, n_kv, init)
     params0 = {k: mx.array(v) for k, v in params.items()}
     r_idx = spec.types.index("R") if "R" in spec.types else None
-    r0 = r_set(spec, params0, 1.0, 0.25) if r_idx is not None else set()
+    r0 = r_set(spec, params0, 0.25) if r_idx is not None else set()
     optimizer = optim.AdamW(learning_rate=args.lr, weight_decay=0.0, bias_correction=True)
     start = 0
     if args.resume and ckpt.exists():
@@ -230,7 +232,7 @@ def train(args):
             extra = ""
             if r_idx is not None:
                 dp = mx.abs(spec.probs(params, 1.0)[0][..., r_idx] - spec.probs(params0, 1.0)[0][..., r_idx]).mean().item()
-                rn = r_set(spec, params, tau, 0.25)
+                rn = r_set(spec, params, 0.25)
                 extra = (f"; mean |dp_R| from init (tau=1) {dp:.4f}; R heads at B=0.25: {len(rn)}, "
                          f"{len(rn - r0)} new / {len(r0 - rn)} dropped vs init")
             log(f"step {step}: argmax type counts {summ['type_argmax']} (of {nl * n_kv} KV heads){extra}")

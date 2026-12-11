@@ -15,6 +15,8 @@ types, then argmax over that type's options. Writes
 
 import argparse
 import json
+
+import numpy as np
 from collections import Counter
 from pathlib import Path
 
@@ -24,8 +26,24 @@ from mlx_vlm.models.qwen2.duoattention.multipolicy import (
     GateSpec,
     Policy,
     hard_assignment,
+    log_weights_from_probs,
     parse_policies,
 )
+
+
+def log_w_of(spec, probs, name="probs"):
+    """Tie-free log branch weights from the logits when the file has them."""
+    if "log_w_tau1" in probs:
+        return np.array(probs["log_w_tau1"])
+    print(f"WARNING: {name} has no log_w_tau1; ranking from saved probabilities (saturated heads tie)")
+    return log_weights_from_probs(spec, probs["p_type"], probs["p_param"])
+
+
+def type_probs_tau1(spec, log_w):
+    """p_type at tau = 1, (L, Hkv, T), from the log branch weights."""
+    lw = np.array(log_w)
+    cols = [np.exp(lw[..., spec.options[t]]).sum(-1) for t in spec.types]
+    return np.stack(cols, -1)
 
 
 def summarize(names):
@@ -74,39 +92,48 @@ def from_init(gates_path, policies, run_dir):
     g = mx.load(gates_path)
     params = spec.init(g.shape[0], g.shape[1], g)
     p_type, p_param = spec.probs(params, 1.0)
+    log_w = spec.log_weights(params, 1.0).tolist()
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "probs.json").write_text(json.dumps({
         "tau": 1.0, "policies": [p.name for p in pols], "types": spec.types,
         "options": {t: [pols[i].name for i in idx] for t, idx in spec.options.items()},
         "p_type": p_type.tolist(), "p_param": {t: v.tolist() for t, v in p_param.items()},
-        "init_gates": str(gates_path),
+        "init_gates": str(gates_path), "log_w_tau1": log_w,
     }))  # fmt: skip
     print(f"wrote {run_dir / 'probs.json'} from {gates_path}")
 
 
-def margins(probs):
-    """Per head p(C) - p(S) from the type gate (None without both types)."""
-    t = probs["types"]
+def margins(spec, log_w):
+    """Per head p(C) - p(S) of the type gate at tau = 1, from the logits, so
+    it is comparable across runs (None without both types)."""
+    t = spec.types
     if "C" not in t or "S" not in t:
         return None
-    return [[round(h[t.index("C")] - h[t.index("S")], 4) for h in row] for row in probs["p_type"]]
+    pt = type_probs_tau1(spec, log_w)
+    return np.round(pt[..., t.index("C")] - pt[..., t.index("S")], 4).tolist()
 
 
-def make_assignment(run_dir, budget, allowed=None, tag=None, out=None, frames=EVAL_FRAMES):
+def make_assignment(run_dir, budget, allowed=None, tag=None, out=None, frames=EVAL_FRAMES, r_heads_from=None):
     run_dir = Path(run_dir)
     total = eval_tokens(frames)
     probs = json.loads((run_dir / "probs.json").read_text())
     policies = parse_policies(probs["policies"])
     spec = GateSpec(policies)
     allowed_list = allowed.split(",") if isinstance(allowed, str) else allowed
-    names, frac = hard_assignment(spec, probs["p_type"], probs["p_param"], budget, allowed_list, frames, total)
+    lw = log_w_of(spec, probs)
+    r_heads = None
+    if r_heads_from:  # same R heads as another assignment (e.g. 64 frames), at this length
+        src = json.loads(Path(r_heads_from).read_text())
+        r_heads = [(l, h) for l, row in enumerate(src["assignment"]) for h, n in enumerate(row) if n == "R"]
+        budget = src["budget"]
+    names, frac = hard_assignment(spec, lw, budget, allowed_list, frames, total, r_heads=r_heads)
     counts, type_counts = summarize(names)
     stability = None
     mid = sorted(run_dir.glob("probs_step*.json"))
-    if mid:  # S<->C (and R) stability vs the earlier checkpoint
+    if mid and r_heads is None:  # S<->C (and R) stability vs the earlier checkpoint
         pm = json.loads(mid[0].read_text())
-        n2, _ = hard_assignment(spec, pm["p_type"], pm["p_param"], budget, allowed_list, frames, total)
+        n2, _ = hard_assignment(spec, log_w_of(spec, pm, mid[0].name), budget, allowed_list, frames, total)
         pairs = [(a[0], b[0]) for ra, rb in zip(n2, names) for a, b in zip(ra, rb)]
         stability = {
             "compared_to": mid[0].name,
@@ -131,13 +158,15 @@ def make_assignment(run_dir, budget, allowed=None, tag=None, out=None, frames=EV
         "tau": probs["tau"],
         "p_type": probs["p_type"],
         "p_param": probs["p_param"],
-        "margin_C_minus_S": margins(probs),
+        "margin_C_minus_S": margins(spec, lw),
+        "log_w_tau1": lw.tolist(),
+        "r_heads_from": str(r_heads_from) if r_heads_from else None,
         "stability": stability,
     }
     name = f"assign_B{budget:g}" + (f"_f{frames}" if frames != EVAL_FRAMES else "") + (f"_{tag}" if tag else "") + ".json"
     out = Path(out) if out else run_dir / name
     out.write_text(json.dumps(result))
-    m = margins(probs)
+    m = margins(spec, lw)
     ind = ""
     if m is not None:
         flat = [x for l, row in enumerate(m) for h, x in enumerate(row) if names[l][h][0] != "R"]
@@ -158,6 +187,7 @@ if __name__ == "__main__":
     p.add_argument("--frames", type=int, default=EVAL_FRAMES, help="frame count whose token costs define the budget")
     p.add_argument("--sparsity-to-budget", type=float, nargs="+", default=None, metavar="S",
                    help="just print the budget B of old DuoAttention runs at these sparsities (7B, --frames)")
+    p.add_argument("--r-heads-from", default=None, metavar="JSON", help="reuse that assignment's R heads (and its budget label); with --frames for the length sweep")
     p.add_argument("--from-init", default=None, metavar="GATES", help="write <run_dir>/probs.json from untrained warm-start gates")
     p.add_argument("--policies", default="R,S256", help="with --from-init")
     a = p.parse_args()
@@ -173,6 +203,6 @@ if __name__ == "__main__":
     if a.swap_c:
         swap_c(a.run_dir, a.swap_c, a.out)
         raise SystemExit
-    if a.budget is None:
+    if a.budget is None and not a.r_heads_from:
         p.error("--budget is required")
-    make_assignment(a.run_dir, a.budget, a.allowed, a.tag, a.out, a.frames)
+    make_assignment(a.run_dir, a.budget, a.allowed, a.tag, a.out, a.frames, a.r_heads_from)

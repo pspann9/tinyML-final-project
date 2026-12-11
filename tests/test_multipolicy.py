@@ -292,30 +292,82 @@ def test_hard_assignment_budget_and_ranking():
     pols = parse_policies("R,S256,C256:global,C256:4frames,C256:frame")
     spec = GateSpec(pols)
     rng = np.random.default_rng(0)
-    p_type = rng.dirichlet(np.ones(3), size=(4, 5))
-    p_c = rng.dirichlet(np.ones(3), size=(4, 5))
+    params = {"type": mx.array(rng.normal(size=(4, 5, 3)) * 2), "C": mx.array(rng.normal(size=(4, 5, 3)))}
+    lw = spec.log_weights(params, 1.0)
+    p_type = np.array(spec.probs(params, 1.0)[0].tolist())
+    p_c = np.array(spec.probs(params, 1.0)[1]["C"].tolist())
+    # log weights match log(p_type * p_param)
+    assert np.allclose(np.exp(lw), np.array(spec.weights(params, 1.0).tolist()), atol=1e-6)
     for budget in (0.25, 0.5):
-        names, frac = hard_assignment(spec, p_type, {"C": p_c}, budget)
+        names, frac = hard_assignment(spec, lw, budget)
         assert frac <= budget
         is_r = np.array([[n == "R" for n in row] for row in names])
         n_r = is_r.sum()
-        assert n_r == int((budget * 20 - 20 * 0.03) // (1 - 0.025)) or abs(n_r - budget * 20) <= 1
-        # R heads are exactly the top-n_r by p_R
         top = np.argsort(-p_type[..., 0].reshape(-1), kind="stable")[:n_r]
         assert set(np.flatnonzero(is_r.reshape(-1))) == set(top)
+        # one more R head would not fit
+        assert frac + (12620 - 336) / (20 * 12620) > budget
         for l in range(4):
             for h in range(5):
                 if not is_r[l, h]:
-                    t = "S" if p_type[l, h, 1] >= p_type[l, h, 2] else "C"
-                    if t == "S":
+                    if p_type[l, h, 1] >= p_type[l, h, 2]:
                         assert names[l][h] == "S256"
                     else:
                         assert names[l][h] == ["C256:global", "C256:4frames", "C256:frame"][p_c[l, h].argmax()]
-    # restricted: no C -> every non-R head is S
-    names, _ = hard_assignment(spec, p_type, {"C": p_c}, 0.25, allowed=["R", "S256"])
+    names, _ = hard_assignment(spec, lw, 0.25, allowed=["R", "S256"])
     assert {n for row in names for n in row} <= {"R", "S256"}
-    names, _ = hard_assignment(spec, p_type, {"C": p_c}, 0.25, allowed=["R", "S256", "C256:frame"])
+    names, _ = hard_assignment(spec, lw, 0.25, allowed=["R", "S256", "C256:frame"])
     assert {n for row in names for n in row} <= {"R", "S256", "C256:frame"}
+    with pytest.raises(ValueError):
+        hard_assignment(spec, lw, 0.01)  # below the all-local floor
+
+
+def test_flat_renormalisation_for_subsets():
+    """Restricting to {S, C:frame}: the choice compares p_S with
+    p_C * p(frame | C) (flat product weights), not p_C alone."""
+    pols = parse_policies("R,S256,C256:global,C256:frame")
+    spec = GateSpec(pols)
+    # p_type = (0.1, 0.4, 0.5); p(global|C) = 0.7, p(frame|C) = 0.3
+    params = {"type": mx.log(mx.array([[[0.1, 0.4, 0.5]]])), "C": mx.log(mx.array([[[0.7, 0.3]]]))}
+    lw = spec.log_weights(params, 1.0)
+    names, _ = hard_assignment(spec, lw, 0.03, allowed=["R", "S256", "C256:frame"])
+    assert names == [["S256"]]  # 0.4 > 0.5 * 0.3
+    names, _ = hard_assignment(spec, lw, 0.03)
+    assert names == [["C256:global"]]  # unrestricted: C type wins, then global
+
+
+def test_r_ranking_is_tie_free_when_probabilities_saturate():
+    """At tau = 0.1 float32 p_R saturates to exactly 1.0 for many heads; the
+    ranking must follow the logit margin, not the flat head index."""
+    pols = parse_policies("R,S256,C256:frame")
+    spec = GateSpec(pols)
+    n = 28 * 4
+    margin = np.linspace(4.0, 12.0, n)[::-1].copy()  # every head saturates at tau 0.1
+    np.random.default_rng(0).shuffle(margin)
+    z = np.zeros((28, 4, 3), np.float32)
+    z[..., 0] = margin.reshape(28, 4)
+    params = {"type": mx.array(z)}
+    p_r = np.array(spec.probs(params, 0.1)[0].tolist())[..., 0]
+    assert (p_r == 1.0).sum() > 50  # the failure mode: massive ties
+    names, _ = hard_assignment(spec, spec.log_weights(params, 1.0), 0.25)
+    is_r = np.array([[x == "R" for x in row] for row in names]).reshape(-1)
+    top = set(np.argsort(-margin)[: is_r.sum()])
+    assert set(np.flatnonzero(is_r)) == top
+    # ranking by the saturated p_R (the old behaviour) would pick by index order
+    naive = set(np.argsort(-p_r.reshape(-1), kind="stable")[: is_r.sum()])
+    assert naive != top
+
+
+def test_fixed_r_heads_at_other_lengths():
+    pols = parse_policies("R,S256,C256:frame")
+    spec = GateSpec(pols)
+    params = {"type": mx.array(np.random.default_rng(1).normal(size=(28, 4, 3)).astype(np.float32))}
+    lw = spec.log_weights(params, 1.0)
+    names, _ = hard_assignment(spec, lw, 0.25)
+    r = [(l, h) for l, row in enumerate(names) for h, x in enumerate(row) if x == "R"]
+    n16, frac16 = hard_assignment(spec, lw, 0.25, n_frames=16, total_tokens=16 * 196 + 76, r_heads=r)
+    assert [(l, h) for l, row in enumerate(n16) for h, x in enumerate(row) if x == "R"] == r
+    assert frac16 > 0.25  # same head count costs a larger fraction at 16 frames
 
 
 def test_groupings_and_costs():

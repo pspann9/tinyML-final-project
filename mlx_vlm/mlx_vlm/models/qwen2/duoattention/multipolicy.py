@@ -577,6 +577,21 @@ class GateSpec:
         p_type = mx.softmax(params["type"] / tau, axis=-1)
         return p_type, {t: mx.softmax(params[t] / tau, axis=-1) for t in self.param_types}
 
+    def log_weights(self, params, tau=1.0) -> np.ndarray:
+        """log branch weights (L, Hkv, P) from the logits: finite (no float32
+        saturation), for tie-free hard assignment."""
+        lt = np.array(params["type"].tolist(), np.float64) / tau
+        lt = lt - _logsumexp(lt)[..., None]
+        cols = [None] * len(self.policies)
+        for ti, t in enumerate(self.types):
+            lp = None
+            if t in self.param_types:
+                lp = np.array(params[t].tolist(), np.float64) / tau
+                lp = lp - _logsumexp(lp)[..., None]
+            for oi, i in enumerate(self.options[t]):
+                cols[i] = lt[..., ti] + (lp[..., oi] if lp is not None else 0.0)
+        return np.stack(cols, axis=-1)
+
     def weights(self, params, tau) -> mx.array:
         """Effective branch weights (L, Hkv, P) in policy-list order."""
         p_type, p_param = self.probs(params, tau)
@@ -602,65 +617,92 @@ def local_memory(weights: mx.array, policies, n_frames=EVAL_FRAMES, sink=SINK, r
     return (weights * mx.array(c)).sum(axis=-1).mean()
 
 
+def log_weights_from_probs(spec: "GateSpec", p_type, p_param) -> np.ndarray:
+    """log branch weights (L, Hkv, P) from saved probabilities (fallback for
+    files without logits; saturated probabilities then tie)."""
+    p_type = np.array(p_type, np.float64)
+    cols = [None] * len(spec.policies)
+    for ti, t in enumerate(spec.types):
+        for oi, i in enumerate(spec.options[t]):
+            w = p_type[..., ti] * (np.array(p_param[t], np.float64)[..., oi] if t in p_param else 1.0)
+            cols[i] = np.log(np.maximum(w, 1e-300))
+    return np.stack(cols, axis=-1)
+
+
+def _logsumexp(x, axis=-1):
+    m = np.max(x, axis=axis, keepdims=True)
+    m = np.where(np.isfinite(m), m, 0.0)
+    return np.squeeze(m, axis) + np.log(np.sum(np.exp(x - m), axis=axis))
+
+
 def hard_assignment(
     spec: "GateSpec",
-    p_type,
-    p_param: dict,
+    log_w,
     budget: float,
     allowed=None,
     n_frames: int = EVAL_FRAMES,
     total_tokens: int = EVAL_TOKENS,
     sink: int = SINK,
+    r_heads=None,
 ):
-    """Hierarchical hardening at KV budget `budget` (fraction of full KV):
-    R goes to the heads with the highest p_R while the total KV stays within
-    the budget; every other head gets argmax over the non-R types by p_type,
-    then argmax over that type's options by p_param. allowed: policy names to
-    restrict to (both levels renormalised over what remains).
+    """Hardening at KV budget `budget` (fraction of full KV, actual tokens).
+
+    log_w: (L, Hkv, P) log branch weights, log p_type(t) + log p_param(o|t),
+    ideally from the logits at tau = 1 (GateSpec.log_weights): finite for
+    every head, so the ranking has no ties where saturated float32
+    probabilities would (and is tau-invariant for R vs the rest).
+    allowed: policy names to keep; the branch weights are renormalised FLAT
+    over them (product weights, not per level).
+    1. R ranking score per head: log w_R - logsumexp(log w over allowed non-R
+       branches); R goes to the top heads while total KV <= budget * full KV.
+    2. Other heads: argmax over the allowed non-R types of the summed type
+       weight, then argmax over that type's allowed options.
+    r_heads: optional fixed set of (layer, head) that get R (e.g. the 64-frame
+    head set reused at other lengths); then no budget search is done.
+    Raises if even the all-local floor is over budget.
     Returns (policy names per layer per head, kv fraction)."""
     pols = spec.policies
     names = [p.name for p in pols]
-    allowed = set(names if allowed is None else allowed)
-    if not allowed <= set(names):
+    allowed = names if allowed is None else list(allowed)
+    if not set(allowed) <= set(names):
         raise ValueError(f"allowed {sorted(allowed)} not all in {names}")
-    p_type = np.array(p_type, np.float64)
-    nl, nh, _ = p_type.shape
+    keep = [i for i, n in enumerate(names) if n in allowed]
+    lw = np.array(log_w, np.float64)
+    nl, nh, _ = lw.shape
     cost = np.array([p.kv_tokens(n_frames, total_tokens, sink) for p in pols], np.float64)
-    # Per type: its allowed options and the (renormalised) option probabilities.
-    opt_probs = {}
-    for t in spec.types:
-        keep = [k for k, i in enumerate(spec.options[t]) if names[i] in allowed]
-        if not keep:
-            continue
-        pp = np.array(p_param[t], np.float64) if t in p_param else np.ones((nl, nh, 1))
-        pp = pp[..., keep]
-        opt_probs[t] = ([spec.options[t][k] for k in keep], pp / pp.sum(axis=-1, keepdims=True))
-    types = [t for t in spec.types if t in opt_probs]
-    pt = p_type[..., [spec.types.index(t) for t in types]]
-    pt = pt / pt.sum(axis=-1, keepdims=True)
-    nonr = [k for k, t in enumerate(types) if t != "R"]
-    if not nonr:
+    r_pol = next((i for i in keep if pols[i].kind == "R"), None)
+    local = [i for i in keep if pols[i].kind != "R"]
+    if not local:
         raise ValueError("need at least one allowed non-R policy")
+    types = [t for t in spec.types if t != "R" and any(pols[i].kind == t for i in local)]
+    type_score = np.stack([_logsumexp(lw[..., [i for i in local if pols[i].kind == t]]) for t in types], -1)
+    best_t = type_score.argmax(-1)
     choice = np.zeros((nl, nh), int)
     for l in range(nl):
         for h in range(nh):
-            t = types[nonr[int(np.argmax(pt[l, h, nonr]))]]
-            idx, pp = opt_probs[t]
-            choice[l, h] = idx[int(np.argmax(pp[l, h]))]
+            opts = [i for i in local if pols[i].kind == types[best_t[l, h]]]
+            choice[l, h] = opts[int(np.argmax(lw[l, h, opts]))]
     total = cost[choice].sum()
-    limit = budget * nl * nh * total_tokens
-    if "R" in types:
-        r_pol = opt_probs["R"][0][0]
-        p_r = pt[..., types.index("R")].reshape(-1)
-        for flat in np.argsort(-p_r, kind="stable"):
-            l, h = divmod(int(flat), nh)
-            delta = cost[r_pol] - cost[choice[l, h]]
-            if total + delta > limit:
-                break
+    full = nl * nh * total_tokens
+    if r_heads is not None:
+        for l, h in r_heads:
+            total += cost[r_pol] - cost[choice[l, h]]
             choice[l, h] = r_pol
-            total += delta
+    else:
+        limit = budget * full
+        if total > limit:
+            raise ValueError(f"budget {budget} is below the all-local floor {total / full:.4f}")
+        if r_pol is not None:
+            score = (lw[..., r_pol] - _logsumexp(lw[..., local])).reshape(-1)
+            for flat in np.argsort(-score, kind="stable"):
+                l, h = divmod(int(flat), nh)
+                delta = cost[r_pol] - cost[choice[l, h]]
+                if total + delta > limit:
+                    break
+                choice[l, h] = r_pol
+                total += delta
     out = [[names[choice[l, h]] for h in range(nh)] for l in range(nl)]
-    return out, total / (nl * nh * total_tokens)
+    return out, total / full
 
 
 def assignment_weights(assignment, policies) -> mx.array:

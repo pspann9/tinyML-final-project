@@ -424,7 +424,7 @@ def multipolicy_attention(
     def local(q, k, v, w):
         ck = cv = None
         if comp is not None and comp.n_extra:
-            if cache is not None and q.shape[1] == attn.n_heads:
+            if cache is not None and "ck" in cache and q.shape[1] == attn.n_heads:
                 ck, cv = cache["ck"], cache["cv"]
             else:
                 ck, cv = compensation_kv(k, v, comp)

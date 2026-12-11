@@ -486,8 +486,19 @@ def test_no_nan_when_a_summary_dominates_the_row_max():
     assert mx.all(mx.isfinite(out)).item()
 
 
-@pytest.mark.parametrize("order", ORDERINGS)
-def test_bounded_cache_matches_mask_simulation(order):
+BOUNDED_CASES = [
+    ("R,S10,C10:frame,C10:global", None),
+    ("R,C10:frame,S10", None),
+    ("R,C10:frame", None),
+    ("S10,C10:frame,R", None),
+    # layers without any R head (crashed before the fix), and all-C layers
+    ("R,S10,C10:frame,C10:global", [["S10", "C10:frame", "C10:global"], ["C10:global", "S10", "C10:frame"]]),
+    ("R,S10,C10:frame,C10:global", [["C10:frame", "C10:frame", "C10:global"], ["C10:frame", "C10:frame", "C10:frame"]]),
+]
+
+
+@pytest.mark.parametrize("order,layout", BOUNDED_CASES)
+def test_bounded_cache_matches_mask_simulation(order, layout):
     """Real bounded cache (sinks + last W, summaries appended once) gives the
     same hidden states as the mask-simulation path, for prefill + decode."""
     from mlx_vlm.models.qwen2.duoattention.multipolicy import bounded_cache_nbytes
@@ -500,7 +511,8 @@ def test_bounded_cache_matches_mask_simulation(order):
     pols = parse_policies(order)
     names = [p.name for p in pols]
     pick = lambda i: names[i % len(names)]
-    w = assignment_weights([[pick(0), pick(1), pick(2)], [pick(1), pick(2), pick(0)]], pols)
+    layout = layout or [[pick(0), pick(1), pick(2)], [pick(1), pick(2), pick(0)]]
+    w = assignment_weights(layout, pols)
     P = L - 4
     comp = build_comp_spec(SPANS, P, pols, SINK)
     runs = {}
@@ -514,13 +526,14 @@ def test_bounded_cache_matches_mask_simulation(order):
     # memory: per KV head, R keeps everything, S/C keep sink + W - 1 (+ summaries)
     by = {p.name: p for p in pols}
     expect = 0
-    for row in [[pick(0), pick(1), pick(2)], [pick(1), pick(2), pick(0)]]:
+    for row in layout:
         for n in row:
             p = by[n]
             if p.kind == "R":
                 expect += L
             else:
-                expect += SINK + p.window - 1 + (F if p.kind == "C" else 0)
+                segs = F if p.grouping == "frame" else 1 if p.grouping == "global" else 0
+                expect += SINK + p.window - 1 + segs
     assert bounded_cache_nbytes(runs[True][1]) == expect * 2 * 8 * 4  # K+V, head_dim 8, float32
 
 

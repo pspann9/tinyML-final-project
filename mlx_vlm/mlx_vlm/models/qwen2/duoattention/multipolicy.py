@@ -761,14 +761,21 @@ def hard_assignment(
     local = [i for i in keep if pols[i].kind != "R"]
     if not local:
         raise ValueError("need at least one allowed non-R policy")
+    # Exact (or near-exact, |diff| < tol) ties go to the cheaper choice: types
+    # and options are tried in order of KV cost and the first within tol of
+    # the best wins (e.g. S over C at init, where they split the mass equally).
+    tol = 1e-6
     types = [t for t in spec.types if t != "R" and any(pols[i].kind == t for i in local)]
+    types.sort(key=lambda t: min(cost[i] for i in local if pols[i].kind == t))
     type_score = np.stack([_logsumexp(lw[..., [i for i in local if pols[i].kind == t]]) for t in types], -1)
-    best_t = type_score.argmax(-1)
     choice = np.zeros((nl, nh), int)
     for l in range(nl):
         for h in range(nh):
-            opts = [i for i in local if pols[i].kind == types[best_t[l, h]]]
-            choice[l, h] = opts[int(np.argmax(lw[l, h, opts]))]
+            ts = type_score[l, h]
+            t = types[int(np.flatnonzero(ts >= ts.max() - tol)[0])]
+            opts = sorted((i for i in local if pols[i].kind == t), key=lambda i: cost[i])
+            os_ = lw[l, h, opts]
+            choice[l, h] = opts[int(np.flatnonzero(os_ >= os_.max() - tol)[0])]
     total = cost[choice].sum()
     full = nl * nh * total_tokens
     if r_heads is not None:

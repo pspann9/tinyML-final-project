@@ -522,3 +522,11 @@ def test_bounded_cache_matches_mask_simulation(order):
             else:
                 expect += SINK + p.window - 1 + (F if p.kind == "C" else 0)
     assert bounded_cache_nbytes(runs[True][1]) == expect * 2 * 8 * 4  # K+V, head_dim 8, float32
+
+
+def test_exact_s_c_ties_go_to_the_cheaper_s():
+    pols = parse_policies("R,C256:frame,S256")  # C listed before S on purpose
+    spec = GateSpec(pols)
+    params = spec.init(28, 4, mx.full((28, 4), 0.5))  # S and C split the rest exactly
+    names, _ = hard_assignment(spec, spec.log_weights(params, 1.0), 0.25)
+    assert {n for row in names for n in row} <= {"R", "S256"}

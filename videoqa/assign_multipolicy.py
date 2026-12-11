@@ -4,6 +4,8 @@ gates (results/multipolicy/<run>/probs.json), for videoqa.inference --assignment
   python -m videoqa.assign_multipolicy results/multipolicy/exp1_3types --budget 0.25
   # ablation: restrict to a subset of the run's policies
   python -m videoqa.assign_multipolicy RUN --budget 0.25 --allowed R,S256
+  # same heads, every C head switched to another grouping (no retraining)
+  python -m videoqa.assign_multipolicy RUN/assign_B0.25.json --swap-c global
 
 R goes to the heads with the highest p_R while total KV <= budget x full KV
 (costs at 64 frames, ~12.6k tokens); the others take argmax over the non-R
@@ -20,9 +22,41 @@ from mlx_vlm.models.qwen2.duoattention.multipolicy import (
     EVAL_FRAMES,
     EVAL_TOKENS,
     GateSpec,
+    Policy,
     hard_assignment,
     parse_policies,
 )
+
+
+def summarize(names):
+    """Counts per policy and per type (S vs C matters: their KV cost is
+    nearly identical, so the learned choice is effectively R vs C)."""
+    flat = [n for row in names for n in row]
+    return dict(Counter(flat)), dict(Counter(n[0] for n in flat))
+
+
+def kv_fraction(names, policies, n_frames=EVAL_FRAMES, total=EVAL_TOKENS):
+    by = {p.name: p for p in policies}
+    flat = [n for row in names for n in row]
+    return sum(by[n].kv_tokens(n_frames, total) for n in flat) / (len(flat) * total)
+
+
+def swap_c(assign_path, grouping, out=None):
+    """Same heads, but every C head uses `grouping` (no retraining)."""
+    src = json.loads(Path(assign_path).read_text())
+    old = parse_policies(src["policies"])
+    new = [Policy("C", p.window, grouping) if p.kind == "C" else p for p in old]
+    new = list(dict.fromkeys(new))
+    rename = {o.name: n.name for o, n in zip(old, [Policy("C", p.window, grouping) if p.kind == "C" else p for p in old])}
+    names = [[rename[n] for n in row] for row in src["assignment"]]
+    res = dict(src)
+    counts, type_counts = summarize(names)
+    res.update(policies=[p.name for p in new], assignment=names, counts=counts, type_counts=type_counts,
+               kv_fraction=kv_fraction(names, new), swapped_from=str(assign_path), swap_c=grouping)
+    out = Path(out) if out else Path(assign_path).with_name(Path(assign_path).stem + f"_swapC{grouping}.json")
+    out.write_text(json.dumps(res))
+    print(f"{out}: kv fraction {res['kv_fraction']:.4f} counts {counts} types {type_counts}")
+    return out
 
 
 def make_assignment(run_dir, budget, allowed=None, tag=None, out=None):
@@ -32,7 +66,7 @@ def make_assignment(run_dir, budget, allowed=None, tag=None, out=None):
     spec = GateSpec(policies)
     allowed_list = allowed.split(",") if isinstance(allowed, str) else allowed
     names, frac = hard_assignment(spec, probs["p_type"], probs["p_param"], budget, allowed_list)
-    counts = Counter(n for row in names for n in row)
+    counts, type_counts = summarize(names)
     result = {
         "run": str(run_dir),
         "budget": budget,
@@ -41,7 +75,8 @@ def make_assignment(run_dir, budget, allowed=None, tag=None, out=None):
         "eval_tokens": EVAL_TOKENS,
         "policies": [p.name for p in policies],
         "allowed": allowed_list,
-        "counts": dict(counts),
+        "counts": counts,
+        "type_counts": type_counts,
         "assignment": names,
         "types": probs["types"],
         "options": probs["options"],
@@ -52,16 +87,22 @@ def make_assignment(run_dir, budget, allowed=None, tag=None, out=None):
     name = f"assign_B{budget:g}" + (f"_{tag}" if tag else "") + ".json"
     out = Path(out) if out else run_dir / name
     out.write_text(json.dumps(result))
-    print(f"{out}: kv fraction {frac:.4f} counts {dict(counts)}")
+    print(f"{out}: kv fraction {frac:.4f} counts {counts} types {type_counts}")
     return out
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("run_dir")
-    p.add_argument("--budget", type=float, required=True, help="fraction of full KV, e.g. 0.25")
+    p.add_argument("run_dir", help="run folder, or with --swap-c an assignment json")
+    p.add_argument("--budget", type=float, default=None, help="fraction of full KV, e.g. 0.25")
+    p.add_argument("--swap-c", default=None, help="rewrite an assignment json: every C head uses this grouping")
     p.add_argument("--allowed", default=None, help="comma-separated policy subset (ablations)")
     p.add_argument("--tag", default=None, help="suffix for the output name")
     p.add_argument("--out", default=None)
     a = p.parse_args()
+    if a.swap_c:
+        swap_c(a.run_dir, a.swap_c, a.out)
+        raise SystemExit
+    if a.budget is None:
+        p.error("--budget is required")
     make_assignment(a.run_dir, a.budget, a.allowed, a.tag, a.out)

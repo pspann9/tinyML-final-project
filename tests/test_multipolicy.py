@@ -358,8 +358,12 @@ def multipolicy_forward_(lm, ids, w, pols, comp, **kw):
     return multipolicy_forward(lm, ids, w, pols, comp, sink=SINK, **kw)
 
 
+ORDERINGS = ["R,S10,C10:frame,C10:global", "R,C10:frame,S10", "R,C10:frame", "S10,C10:frame,R"]
+
+
+@pytest.mark.parametrize("order", ORDERINGS)
 @pytest.mark.parametrize("hard", [True, False])
-def test_decode_with_cache_matches_prefill(hard):
+def test_decode_with_cache_matches_prefill(hard, order):
     """Prefill L-3 tokens with a cache, decode 3 one at a time: same hidden
     states as a prefill of all L tokens (segments all inside the prompt)."""
     from mlx_vlm.models.qwen2.language import LanguageModel
@@ -368,9 +372,11 @@ def test_decode_with_cache_matches_prefill(hard):
     lm = LanguageModel(config(6, 3, 8, layers=2))
     mx.eval(lm.parameters())
     ids = mx.random.randint(0, 100, (1, L))
-    pols = parse_policies("R,S10,C10:frame,C10:global")
+    pols = parse_policies(order)
     if hard:
-        w = assignment_weights([["R", "S10", "C10:frame"], ["C10:global", "C10:frame", "S10"]], pols)
+        names = [p.name for p in pols]
+        pick = lambda i: names[i % len(names)]
+        w = assignment_weights([[pick(0), pick(1), pick(2)], [pick(1), pick(2), pick(0)]], pols)
     else:
         spec = GateSpec(pols)
         p = spec.init(2, 3, mx.full((2, 3), 0.5))

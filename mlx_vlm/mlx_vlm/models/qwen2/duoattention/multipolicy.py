@@ -485,7 +485,10 @@ def _decode_attention(attn, queries, keys, values, weights, policies, comp, sink
             m = causal & ((k_pos < sink) | (q_pos - k_pos < p.window))
         si = mx.where(m, s, -mx.inf)
         if has_comp:
-            ext = vis & (comp.member[local_i] > 0)[None]
+            if p.kind == "R":  # R heads never see compensation tokens
+                ext = mx.zeros(vis.shape, mx.bool_)
+            else:
+                ext = vis & (comp.member[local_i] > 0)[None]
             si = mx.concatenate([si, mx.where(ext, s_ext, -mx.inf)], axis=-1)
         if p.kind != "R":
             local_i += 1

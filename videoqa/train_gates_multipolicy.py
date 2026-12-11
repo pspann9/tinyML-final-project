@@ -1,0 +1,223 @@
+"""Train hierarchical multi-policy gates (duoattention/multipolicy.py) on a
+50/50 mix of video needle samples (VNBench train split, as videoqa/train_gates.py)
+and text passkey samples (duoattention/data.py, as duoattention/train.py).
+
+Loss = hidden-state MSE distillation on the answer tokens
+     + reg_weight  * expected KV fraction (sum_i w_i cost_i / cost_R, mean over heads)
+     + reg2_weight * sum over non-R branches of w_i cost_i / cost_S256 (optional)
+with costs at the eval length (64 frames, ~12.6k tokens). tau anneals
+linearly from --tau-start to --tau-end over the run (both gate levels).
+
+Run from the project root, e.g. (results in results/multipolicy/<run-name>/):
+  PYTHONPATH=mlx_vlm python -u -m videoqa.train_gates_multipolicy --policies exp1 \
+    --run-name exp1_3types --model ~/models/llava-onevision-qwen2-7b-ov-4bit \
+    --init-gates mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/7b_vnbench_f32_lam0.5/gates.npy
+Add --resume (same arguments) to continue from the last checkpoint.
+"""
+
+import argparse
+import json
+import os
+import time
+from pathlib import Path
+
+import mlx.core as mx
+import mlx.optimizers as optim
+import numpy as np
+from mlx.utils import tree_flatten, tree_unflatten
+
+from videoqa import train_gates as tg
+from videoqa.inference import MODEL_ID, ROOT
+from videoqa.vnbench.dataset import haystack_id, load_vnbench
+
+from mlx_vlm import load  # noqa: E402
+from mlx_vlm.models.qwen2.duoattention import train as T  # noqa: E402
+from mlx_vlm.models.qwen2.duoattention.loss import distill_loss  # noqa: E402
+from mlx_vlm.models.qwen2.duoattention.multipolicy import (  # noqa: E402
+    DUO_POLICIES,
+    EXP1_POLICIES,
+    EXP2_POLICIES,
+    FLAT5_POLICIES,
+    GateSpec,
+    comp_spec_for_ids,
+    expected_memory,
+    local_memory,
+    multipolicy_forward,
+    parse_policies,
+    policy_costs,
+)
+
+PRESETS = {"exp1": EXP1_POLICIES, "duo": DUO_POLICIES, "exp2": EXP2_POLICIES, "flat5": FLAT5_POLICIES}
+OUT_DIR = ROOT / "results" / "multipolicy"
+
+
+def resolve_policies(spec):
+    return parse_policies(PRESETS.get(spec, spec))
+
+
+def tau_at(step, steps, start, end):
+    return start + (end - start) * step / max(steps - 1, 1)
+
+
+def save_ckpt(path, params, optimizer, step):
+    arrays = {f"param.{k}": v for k, v in params.items()}
+    arrays.update({f"optimizer.{k}": v for k, v in tree_flatten(optimizer.state)})
+    tmp = Path(path).with_name("tmp_" + Path(path).name)
+    mx.save_safetensors(str(tmp), arrays, metadata={"step": str(step)})
+    os.replace(tmp, path)
+
+
+def load_ckpt(path, optimizer):
+    arrays, meta = mx.load(str(path), return_metadata=True)
+    params = {k[len("param."):]: v for k, v in arrays.items() if k.startswith("param.")}
+    opt = [(k[len("optimizer."):], v) for k, v in arrays.items() if k.startswith("optimizer.")]
+    optimizer.state = tree_unflatten(opt)
+    return params, int(meta["step"])
+
+
+def check_split_disjoint(rows):
+    test = {haystack_id(r["id"]) for r in load_vnbench("test", tasks=None, tries=None)}
+    train = {haystack_id(r["id"]) for r in rows}
+    if train & test:
+        raise RuntimeError(f"train/test haystack overlap: {sorted(train & test)[:5]}")
+    return len(train), len(test)
+
+
+def gate_summary(spec, params, tau):
+    """Mean distributions and argmax counts, per gate level."""
+    p_type, p_param = spec.probs(params, tau)
+    arg = np.array(mx.argmax(p_type, axis=-1).tolist()).reshape(-1)
+    out = {
+        "type_mean": dict(zip(spec.types, [round(x, 3) for x in p_type.mean(axis=(0, 1)).tolist()])),
+        "type_argmax": {t: int((arg == i).sum()) for i, t in enumerate(spec.types)},
+    }
+    for t, pp in p_param.items():
+        names = [spec.policies[i].name for i in spec.options[t]]
+        a = np.array(mx.argmax(pp, axis=-1).tolist()).reshape(-1)
+        out[f"{t}_param_mean"] = dict(zip(names, [round(x, 3) for x in pp.mean(axis=(0, 1)).tolist()]))
+        out[f"{t}_param_argmax"] = {n: int((a == i).sum()) for i, n in enumerate(names)}
+    return out
+
+
+def train(args):
+    policies = resolve_policies(args.policies)
+    spec = GateSpec(policies)
+    run_dir = Path(args.out_dir) / args.run_name
+    run_dir.mkdir(parents=True, exist_ok=True)
+    ckpt = run_dir / "checkpoint.safetensors"
+    log_path, hist_path = run_dir / "log.txt", run_dir / "gates_history.jsonl"
+    if not args.resume:
+        log_path.write_text("")
+        hist_path.write_text("")
+
+    def log(line):
+        print(line, flush=True)
+        with open(log_path, "a") as f:
+            f.write(line + "\n")
+
+    config = {k: v for k, v in vars(args).items()}
+    config["policy_names"] = [p.name for p in policies]
+    config["types"] = spec.types
+    config["options"] = {t: [policies[i].name for i in idx] for t, idx in spec.options.items()}
+    (run_dir / "config.json").write_text(json.dumps(config, indent=1))
+    log(f"run {args.run_name}: {json.dumps(config)}")
+
+    rows = tg.training_rows("vnbench")
+    n_train, n_test = check_split_disjoint(rows)
+    if args.bench:  # benchmark: the longest video prompts and the longest text samples
+        rows = sorted(rows, key=lambda r: len(tg.build_question(r)), reverse=True)[: max(1, (args.steps + 1) // 2)]
+    log(f"vnbench train: {len(rows)} questions from {n_train} haystacks, disjoint from the {n_test} test haystacks")
+
+    mx.set_cache_limit(1 << 30)
+    model, processor = load(args.model)
+    lm = model.language_model
+    nl, n_kv = len(lm.layers), lm.layers[0].self_attn.n_kv_heads
+    video = tg.video_samples(rows, args.frames, seed=args.seed)(model, processor)
+    text = T.text_samples(model, processor)
+    vtok = model.config.video_token_index
+
+    costs = policy_costs(policies)
+    log(f"policies {[p.name for p in policies]} cost/cost_R {[round(c, 4) for c in costs.tolist()]}")
+    init = mx.load(args.init_gates) if args.init_gates else None
+    params = spec.init(nl, n_kv, init)
+    optimizer = optim.AdamW(learning_rate=args.lr, weight_decay=0.0, bias_correction=True)
+    start = 0
+    if args.resume and ckpt.exists():
+        params, start = load_ckpt(ckpt, optimizer)
+        log(f"resumed from step {start}")
+
+    for step in range(start, args.steps):
+        t0 = time.time()
+        tau = tau_at(step, args.steps, args.tau_start, args.tau_end)
+        kind = "video" if step % 2 == 0 else "text"
+        k = step // 2
+        if args.bench and kind == "text":
+            k = 19 + 20 * k  # the 4096-token context length
+        ids, embeds, n = video(k) if kind == "video" else text(k)
+        if embeds is not None:
+            embeds = mx.stop_gradient(embeds)
+        comp = comp_spec_for_ids(ids, policies, vtok)
+        teacher = mx.stop_gradient(lm.model(ids, input_embeddings=embeds)[:, -n:])
+        mx.eval(teacher)
+
+        def loss_fn(params):
+            w = spec.weights(params, tau)
+            student = multipolicy_forward(lm, ids, w, policies, comp, input_embeddings=embeds)[:, -n:]
+            distill = distill_loss(teacher, student, mx.ones((1, n)))
+            mem = expected_memory(w, costs)
+            mem2 = local_memory(w, policies)
+            return distill + args.reg_weight * mem + args.reg2_weight * mem2, (distill, mem, mem2)
+
+        (loss, (distill, mem, mem2)), grads = mx.value_and_grad(loss_fn)(params)
+        params = optimizer.apply_gradients(grads, params)
+        mx.eval(params, optimizer.state, loss, distill, mem, mem2)
+
+        summ = gate_summary(spec, params, tau)
+        log(
+            f"step {step}: {kind} tokens {ids.shape[1]} n {n} tau {tau:.3f} loss {loss.item():.4f} "
+            f"distill {distill.item():.4f} mem {mem.item():.4f} mem2 {mem2.item():.3f} "
+            f"| {json.dumps(summ)} | {time.time() - t0:.1f}s peak {mx.get_peak_memory() / 2**30:.2f}GiB"
+        )
+        if step % 5 == 0 or step == args.steps - 1:
+            p_type, p_param = spec.probs(params, tau)
+            with open(hist_path, "a") as f:
+                f.write(json.dumps({"step": step, "tau": tau, "p_type": p_type.tolist(),
+                                    "p_param": {t: v.tolist() for t, v in p_param.items()}}) + "\n")
+        if (step + 1) % args.save_every == 0:
+            save_ckpt(ckpt, params, optimizer, step + 1)
+
+    save_ckpt(ckpt, params, optimizer, args.steps)
+    mx.save_safetensors(str(run_dir / "gates_final.safetensors"), params)
+    p_type, p_param = spec.probs(params, args.tau_end)
+    np.save(run_dir / "weights.npy", np.array(spec.weights(params, args.tau_end).tolist(), np.float32))
+    (run_dir / "probs.json").write_text(json.dumps({
+        "tau": args.tau_end, "policies": [p.name for p in policies], "types": spec.types,
+        "options": config["options"], "p_type": p_type.tolist(),
+        "p_param": {t: v.tolist() for t, v in p_param.items()},
+    }))
+    log(f"done: {json.dumps(gate_summary(spec, params, args.tau_end))}")
+
+
+def build_parser():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--policies", default="exp1", help=f"preset {sorted(PRESETS)} or a list like R,S256,C256:frame")
+    p.add_argument("--run-name", required=True)
+    p.add_argument("--out-dir", default=str(OUT_DIR))
+    p.add_argument("--model", default=MODEL_ID)
+    p.add_argument("--steps", type=int, default=100)
+    p.add_argument("--frames", type=int, default=16)
+    p.add_argument("--lr", type=float, default=0.1)
+    p.add_argument("--reg-weight", type=float, default=0.5, help="lambda on the expected KV fraction")
+    p.add_argument("--reg2-weight", type=float, default=0.0, help="lambda2 on non-R cost / cost_S256")
+    p.add_argument("--tau-start", type=float, default=1.0)
+    p.add_argument("--tau-end", type=float, default=0.1)
+    p.add_argument("--init-gates", default=None, help="warm start from binary DuoAttention gates.npy")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--save-every", type=int, default=5)
+    p.add_argument("--resume", action="store_true")
+    p.add_argument("--bench", action="store_true", help="benchmark mode: longest prompts (see scripts/bench_multipolicy.sh)")
+    return p
+
+
+if __name__ == "__main__":
+    train(build_parser().parse_args())

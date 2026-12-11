@@ -35,6 +35,12 @@ from mlx_vlm.models.qwen2.duoattention.pooled import (  # noqa: E402
     set_pooled_branch,
     set_pooled_frames,
 )
+from mlx_vlm.models.qwen2.duoattention.multipolicy import (  # noqa: E402
+    assignment_weights,
+    comp_spec_for_ids,
+    multipolicy_forward,
+    parse_policies,
+)
 from mlx_vlm.models.qwen2.duoattention.prefill import chunked_prefill  # noqa: E402
 from mlx_vlm.prompt_utils import apply_chat_template  # noqa: E402
 from mlx_vlm.utils import prepare_inputs  # noqa: E402
@@ -70,6 +76,55 @@ def encode(model, processor, frames, prompt):
         ids, pixel_values_videos=inputs["pixel_values_videos"]
     ).inputs_embeds
     return ids, embeds
+
+
+def kv_accounting(assignment, policies, n_frames, tokens, head_dim, bytes_per=2):
+    """Analytic KV per head and in total for a per-head policy assignment:
+    {policy: heads}, total KV tokens over all heads, the fraction of full KV
+    and the bytes (K and V, fp16)."""
+    by_name = {p.name: p for p in policies}
+    per = {n: by_name[n].kv_tokens(n_frames, tokens) for n in by_name}
+    heads = [n for layer in assignment for n in layer]
+    total = sum(per[n] for n in heads)
+    return {
+        "kv_tokens": total,
+        "kv_fraction": total / (len(heads) * tokens),
+        "kv_bytes": total * 2 * head_dim * bytes_per,
+        "kv_per_policy": {n: per[n] for n in sorted(set(heads))},
+    }
+
+
+def answer_assignment(model, processor, frames, row, mp):
+    """Like `answer`, but with per-head policies simulated by masks during a
+    single-pass prefill (no cache; the answer is read from the last
+    position). KV is accounted analytically."""
+    ids, embeds = encode(model, processor, frames, chat_prompt(model, processor, build_question(row)))
+    lm = model.language_model
+    comp = comp_spec_for_ids(ids, mp["policies"], model.config.video_token_index)
+    hidden = multipolicy_forward(
+        lm, ids, mp["weights"], mp["policies"], comp, input_embeddings=embeds,
+        checkpoint=False, hard=True,
+    )[:, -1]
+    if lm.config.tie_word_embeddings:
+        logits = lm.model.embed_tokens.as_linear(hidden)[0]
+    else:
+        logits = lm.lm_head(hidden)[0]
+    letters = LETTERS[: len(row["options"])]
+    letter_ids = [processor.tokenizer.encode(l, add_special_tokens=False)[0] for l in letters]
+    option_logits = logits[mx.array(letter_ids)].astype(mx.float32)
+    best = int(mx.argmax(option_logits))
+    acct = kv_accounting(mp["assignment"], mp["policies"], len(frames), ids.shape[1], lm.head_dim)
+    return letters[best], option_logits.tolist(), acct, ids.shape[1]
+
+
+def fixed_subset(rows, per_task, seed=0):
+    """The same `per_task` questions of each task every run (seeded, by id)."""
+    out = []
+    for task in sorted({r["type"] for r in rows}):
+        ids = sorted({r["id"] for r in rows if r["type"] == task})
+        keep = set(random.Random(seed).sample(ids, min(per_task, len(ids))))
+        out += [r for r in rows if r["type"] == task and r["id"] in keep]
+    return out
 
 
 def answer(model, processor, frames, row, chunk_size=None):
@@ -148,6 +203,8 @@ def main():
     p.add_argument("--pool-rope", choices=["post", "pre"], default="post", help="pool keys after RoPE, or before (re-rotated at the frame middle)")
     p.add_argument("--pool-bias", action="store_true", help="add ln(196/p) to each pooled token's logit")
     p.add_argument("--chunk-size", type=int, default=None, help="chunked pre-fill: tokens per chunk (default: whole prompt at once)")
+    p.add_argument("--assignment", default=None, help="per-head multi-policy assignment JSON (videoqa.assign_multipolicy); simulated by masks, KV accounted analytically")
+    p.add_argument("--subset", type=int, default=None, help="fixed seeded subset: N/n_tasks questions per task (e.g. 60 = 20 each for the 3 retrieval tasks)")
     args = p.parse_args()
     frames_per_video = args.frames or DEFAULT_FRAMES[args.dataset]
 
@@ -158,6 +215,16 @@ def main():
     model, processor = load(args.model)
     lm = model.language_model
     duo = args.sparsity is not None or args.duo_heads is not None
+    mp = None
+    if args.assignment:
+        if duo or args.pooled_p or args.pool_razor or args.chunk_size:
+            p.error("--assignment replaces --sparsity/--gates/--duo-heads/--pooled-p/--chunk-size")
+        spec = json.loads(Path(args.assignment).read_text())
+        policies = parse_policies(spec["policies"])
+        mp = {"policies": policies, "assignment": spec["assignment"],
+              "weights": assignment_weights(spec["assignment"], policies)}
+        if len(spec["assignment"]) != len(lm.layers):
+            p.error("assignment has the wrong number of layers")
     set_duo_attention(
         lm,
         duo,
@@ -177,13 +244,18 @@ def main():
         mode = "razor" if args.pool_razor else "frames"
         set_pooled_branch(lm, args.pooled_p, args.pool_rope, args.pool_bias, mode)
         print(f"Pooled branch: mode={mode} p={args.pooled_p} rope={args.pool_rope} bias={args.pool_bias}")
-    if duo:
+    if mp is not None:
+        print(f"Multi-policy assignment {args.assignment}: {spec['counts']} (kv fraction at eval length {spec['kv_fraction']:.4f})")
+    elif duo:
         kept = sum(layer.self_attn.num_ret_heads for layer in lm.layers)
         print(f"DuoAttention: {kept}/{len(lm.layers) * lm.layers[0].self_attn.n_kv_heads} retrieval heads")
     else:
         print("Full attention")
 
     rows = load_rows(args.dataset, args.split, args.tasks, args.tries)
+    if args.subset:
+        n_tasks = len({r["type"] for r in rows})
+        rows = fixed_subset(rows, args.subset // n_tasks)
     if args.limit:  # same subset every run, so configs answer the same questions
         rows = random.Random(0).sample(rows, min(args.limit, len(rows)))
     out = RESULTS_DIR / args.dataset / f"{args.name}_f{frames_per_video}.jsonl"
@@ -200,13 +272,19 @@ def main():
             start = time.time()
             needles = row["needle_time"] if args.force_needles else ()
             frames = sample_frames(row["video_path"], frames_per_video, needles)
-            pred, logits, kv_bytes, tokens = answer(model, processor, frames, row, args.chunk_size)
+            extra = {}
+            if mp is not None:
+                pred, logits, extra, tokens = answer_assignment(model, processor, frames, row, mp)
+                kv_bytes = extra.pop("kv_bytes")
+            else:
+                pred, logits, kv_bytes, tokens = answer(model, processor, frames, row, args.chunk_size)
             result = {
                 "id": row["id"], "type": row["type"], "try": row["try"],
                 "depth": row["depth"], "frames": frames_per_video, "tokens": tokens,
                 "gt": row["answer"], "pred": pred, "logits": logits,
                 "kv_bytes": kv_bytes, "seconds": round(time.time() - start, 2),
             }  # fmt: skip
+            result.update(extra)
             f.write(json.dumps(result) + "\n")
             f.flush()
             correct += pred == row["answer"]

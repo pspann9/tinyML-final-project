@@ -327,3 +327,32 @@ def test_groupings_and_costs():
     pols = parse_policies("R,S256,C256:global,C256:4frames,C256:frame,C256:strided16")
     toks = [p.kv_tokens(64, 12620) for p in pols]
     assert toks == [12620, 320, 321, 336, 384, 336]
+
+
+def test_forward_all_r_equals_model_and_hard_equals_soft():
+    from mlx_vlm.models.qwen2.language import LanguageModel
+
+    mx.random.seed(0)
+    lm = LanguageModel(config(6, 3, 8, layers=2))
+    mx.eval(lm.parameters())
+    ids = mx.random.randint(0, 100, (1, L))
+    pols = parse_policies("R,S10,C10:frame")
+    comp = build_comp_spec(SPANS, L, pols, SINK)
+    all_r = assignment_weights([["R"] * 3] * 2, pols)
+    out = multipolicy_forward_(lm, ids, all_r, pols, comp)
+    assert mx.allclose(out, lm.model(ids), atol=1e-4).item()
+    mixed = assignment_weights([["R", "S10", "C10:frame"], ["C10:frame", "C10:frame", "S10"]], pols)
+    a = multipolicy_forward_(lm, ids, mixed, pols, comp, hard=True, checkpoint=False)
+    b = multipolicy_forward_(lm, ids, mixed, pols, comp, hard=False, checkpoint=True)
+    assert mx.allclose(a, b, atol=1e-4).item()
+
+    spec = GateSpec(pols)
+    params = spec.init(2, 3, mx.full((2, 3), 0.5))
+    g = mx.grad(lambda p: multipolicy_forward_(lm, ids, spec.weights(p, 0.5), pols, comp).sum())(params)
+    assert (mx.abs(g["type"]) > 0).all().item()
+
+
+def multipolicy_forward_(lm, ids, w, pols, comp, **kw):
+    from mlx_vlm.models.qwen2.duoattention.multipolicy import multipolicy_forward
+
+    return multipolicy_forward(lm, ids, w, pols, comp, sink=SINK, **kw)

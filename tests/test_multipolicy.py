@@ -593,3 +593,28 @@ def test_nested_subsets():
         old |= set(random.Random(0).sample(ids, 20))
     assert s60 == old
     assert nested_subset_ids(rows, 100) == s100  # deterministic
+
+
+def test_health_report_flags():
+    from videoqa.train_gates_multipolicy import health_report
+
+    pols = parse_policies("R,S256,C256:frame")
+    spec = GateSpec(pols)
+    params = spec.init(4, 2, mx.full((4, 2), 0.5))
+    rs = [[0, 0], [1, 1]]
+    trace = [{"step": i, "kind": "video" if i % 2 == 0 else "text", "distill": 1.0, "finite": True} for i in range(21)]
+    for k in (10, 15, 20):
+        trace[k]["r_set"] = rs
+    r = health_report(trace, spec, params, 0.5, 20)
+    assert r["healthy"] and r["r_set_jaccard"] == {"10->15": 1.0, "15->20": 1.0}
+    bad = [dict(t) for t in trace]
+    for t in bad[16:21]:
+        t["distill"] = 2.0
+    bad[3]["finite"] = False
+    bad[20]["r_set"] = [[2, 0], [3, 1]]
+    r = health_report(bad, spec, params, 0.5, 20)
+    assert not r["healthy"] and len(r["reasons"]) == 3
+    sat = {k: v * 1.0 for k, v in params.items()}
+    sat["type"] = mx.array(np.tile([20.0, 0.0, 0.0], (4, 2, 1)))
+    r = health_report(trace, spec, sat, 0.5, 20)
+    assert not r["healthy"] and r["frac_heads_maxprob_gt_0.99"]["tau1"] == 1.0

@@ -192,10 +192,36 @@ def plan():
         print(f"    {dt.datetime.fromtimestamp(t):%a %H:%M}  {line}", flush=True)
 
 
-def run(cmd, log):
+def run(cmd, log, poll=None):
     say(f"  $ {' '.join(cmd)}  >> {log}")
     with open(log, "a") as f:
-        return subprocess.run(["nice", "-n", "10"] + cmd, cwd=P, env=ENV, stdout=f, stderr=subprocess.STDOUT).returncode
+        proc = subprocess.Popen(["nice", "-n", "10"] + cmd, cwd=P, env=ENV, stdout=f, stderr=subprocess.STDOUT)
+        while proc.poll() is None:
+            if poll:
+                poll()
+            time.sleep(20)
+        if poll:
+            poll()
+        return proc.returncode
+
+
+def health_poller(run_dir):
+    """Reports run_dir/health_step*.json once to runner.log as HEALTH OK /
+    HEALTH UNHEALTHY (no auto-abort)."""
+    def poll():
+        for h in sorted(run_dir.glob("health_step*.json")):
+            mark = h.with_suffix(".reported")
+            if mark.exists():
+                continue
+            try:
+                r = json.loads(h.read_text())
+            except (json.JSONDecodeError, OSError):
+                return  # being written
+            short = {k: v for k, v in r.items() if k != "r_sets"}
+            say(f"HEALTH {'OK' if r['healthy'] else 'UNHEALTHY'} {run_dir.name} step {r['step']}: {json.dumps(short)}")
+            mark.write_text("")
+
+    return poll
 
 
 def do(line):
@@ -211,7 +237,7 @@ def do(line):
         if (d / "checkpoint.safetensors").exists():
             cmd.append("--resume")
         wait_gpu()
-        rc = run(cmd, OUT / f"{name}_stdout.log")
+        rc = run(cmd, OUT / f"{name}_stdout.log", poll=health_poller(d))
         ok = rc == 0 and (d / "probs.json").exists()
         if ok:
             say(f"  {name}: {open(d / 'log.txt').read().splitlines()[-1][:400]}")

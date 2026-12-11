@@ -159,6 +159,58 @@ def save_probs(path, spec, params, tau):
     }))  # fmt: skip
 
 
+def health_report(trace, spec, params, tau, step, budget=0.25):
+    """Early health check (default at step 20). trace: per-step dicts with
+    'step', 'distill', 'finite' and, at steps 10/15/20, 'r_set' ([[l, h], ...]).
+    Unhealthy if: any NaN/inf; mean distill over steps 16-20 > 1.5x steps 1-5;
+    > 50% of KV heads with max type prob > 0.99 at tau = 1; Jaccard of the
+    B=0.25 R sets at steps 15 and 20 < 0.6."""
+    by = {t["step"]: t for t in trace}
+
+    def mean_d(lo, hi, kind=None):
+        v = [by[i]["distill"] for i in range(lo, hi + 1) if i in by and (kind is None or by[i].get("kind") == kind)]
+        return float(np.mean(v)) if v else float("nan")
+
+    def jac(a, b):
+        a, b = {tuple(x) for x in a}, {tuple(x) for x in b}
+        return len(a & b) / max(1, len(a | b))
+
+    s0, s1 = (1, 5), (step - 4, step)
+    early, late = mean_d(*s0), mean_d(*s1)
+    nonfinite = [t["step"] for t in trace if not t["finite"]]
+    sat = {}
+    for name, tt in (("current_tau", tau), ("tau1", 1.0)):
+        pt = np.array(spec.probs(params, tt)[0].tolist())
+        sat[name] = float((pt.max(-1) > 0.99).mean())
+    rsets = {k: by[k]["r_set"] for k in (step - 10, step - 5, step) if k in by and "r_set" in by[k]}
+    ks = sorted(rsets)
+    jaccard = {f"{a}->{b}": round(jac(rsets[a], rsets[b]), 3) for a, b in zip(ks, ks[1:])}
+    p_type = np.array(spec.probs(params, tau)[0].tolist())
+    arg = p_type.argmax(-1).reshape(-1)
+    counts = {t: int((arg == i).sum()) for i, t in enumerate(spec.types)}
+    reasons = []
+    if nonfinite:
+        reasons.append(f"non-finite loss at steps {nonfinite}")
+    if late > 1.5 * early:
+        reasons.append(f"distill mean steps {s1[0]}-{s1[1]} {late:.4f} > 1.5x steps 1-5 {early:.4f}")
+    if sat["tau1"] > 0.5:
+        reasons.append(f"{sat['tau1']:.0%} of heads have max type prob > 0.99 at tau=1")
+    last = f"{step - 5}->{step}"
+    if last in jaccard and jaccard[last] < 0.6:
+        reasons.append(f"R-set Jaccard {last} = {jaccard[last]} < 0.6")
+    return {
+        "step": step, "tau": round(tau, 4), "healthy": not reasons, "reasons": reasons,
+        "distill_mean_steps_1_5": early, f"distill_mean_steps_{s1[0]}_{s1[1]}": late,
+        "distill_ratio": late / early if early else float("nan"),
+        # the two windows hold different video/text mixes (steps alternate): per-kind ratios for context
+        "distill_ratio_video": mean_d(*s1, "video") / mean_d(*s0, "video"),
+        "distill_ratio_text": mean_d(*s1, "text") / mean_d(*s0, "text"),
+        "nonfinite_steps": nonfinite, "frac_heads_maxprob_gt_0.99": sat,
+        "r_set_sizes": {k: len(v) for k, v in rsets.items()}, "r_set_jaccard": jaccard,
+        "r_sets": {k: v for k, v in rsets.items()}, "argmax_type_counts": counts,
+    }  # fmt: skip
+
+
 def check_split_disjoint(rows):
     test = {haystack_id(r["id"]) for r in load_vnbench("test", tasks=None, tries=None)}
     train = {haystack_id(r["id"]) for r in rows}
@@ -190,6 +242,7 @@ def train(args):
     run_dir.mkdir(parents=True, exist_ok=True)
     ckpt = run_dir / "checkpoint.safetensors"
     log_path, hist_path = run_dir / "log.txt", run_dir / "gates_history.jsonl"
+    trace_path = run_dir / "health_trace.jsonl"
     chash = config_hash(args)
     if run_state(run_dir, chash, args.resume) == "done":
         print(f"{args.run_name}: already finished with this config ({chash}); nothing to do")
@@ -197,6 +250,7 @@ def train(args):
     if not args.resume:
         log_path.write_text("")
         hist_path.write_text("")
+        trace_path.write_text("")
 
     def log(line):
         print(line, flush=True)
@@ -244,9 +298,10 @@ def train(args):
     if args.resume and ckpt.exists():
         params, start = load_ckpt(ckpt, optimizer)
         log(f"resumed from step {start}")
-        if hist_path.exists():  # drop history written after the checkpoint
-            keep = [l for l in hist_path.read_text().splitlines() if l.strip() and json.loads(l)["step"] < start]
-            hist_path.write_text("".join(k + "\n" for k in keep))
+        for hp in (hist_path, trace_path):  # drop history written after the checkpoint
+            if hp.exists():
+                keep = [l for l in hp.read_text().splitlines() if l.strip() and json.loads(l)["step"] < start]
+                hp.write_text("".join(k + "\n" for k in keep))
 
     for step in range(start, args.steps):
         t0 = time.time()
@@ -275,6 +330,19 @@ def train(args):
         mx.eval(params, optimizer.state, loss, distill, mem, mem2)
 
         summ = gate_summary(spec, params, tau)
+        hs = args.health_step
+        rec = {"step": step, "kind": kind, "distill": distill.item(), "loss": loss.item(),
+               "finite": bool(np.isfinite(loss.item()) and np.isfinite(distill.item()))}  # fmt: skip
+        if r_idx is not None and hs and step in (hs - 10, hs - 5, hs):
+            rec["r_set"] = sorted([list(x) for x in r_set(spec, params, 0.25)])
+        with open(trace_path, "a") as f:
+            f.write(json.dumps(rec) + "\n")
+        if r_idx is not None and hs and step == hs:
+            trace = [json.loads(l) for l in trace_path.read_text().splitlines() if l.strip()]
+            rep_ = health_report(trace, spec, params, tau, step)
+            (run_dir / f"health_step{hs}.json").write_text(json.dumps(rep_, indent=1))
+            log(f"HEALTH {'OK' if rep_['healthy'] else 'UNHEALTHY'} at step {hs}: "
+                f"{json.dumps({k: v for k, v in rep_.items() if k != 'r_sets'})}")
         log(
             f"step {step}: {kind} tokens {ids.shape[1]} n {n} tau {tau:.3f} loss {loss.item():.4f} "
             f"distill {distill.item():.4f} mem {mem.item():.4f} mem2 {mem2.item():.3f} "
@@ -312,6 +380,7 @@ def build_parser():
     p.add_argument("--out-dir", default=str(OUT_DIR))
     p.add_argument("--model", default=MODEL_ID)
     p.add_argument("--steps", type=int, default=100)
+    p.add_argument("--health-step", type=int, default=20, help="write health_step<N>.json after this step (0 = off)")
     p.add_argument("--frames", type=int, default=16)
     p.add_argument("--frames-choices", default=None, help="e.g. 16,32: each video sample draws its frame count (seeded); overrides --frames")
     p.add_argument("--lr", type=float, default=0.1)

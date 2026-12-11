@@ -1,0 +1,228 @@
+# Multi-policy DuoAttention gates (7B LLaVA-OneVision)
+
+Branch `exp/multipolicy-gates` (worktree `/Users/parker/tinyML-final-project-multipolicy`).
+Code: `mlx_vlm/mlx_vlm/models/qwen2/duoattention/multipolicy.py` (policies, attention
+kernel, gates, hard assignment), `videoqa/train_gates_multipolicy.py` (training),
+`videoqa/assign_multipolicy.py` (hard assignment, C swap, sparsity -> budget),
+`videoqa/inference.py` / `textqa/inference.py` (`--assignment`), `scripts/multipolicy_runner.py`
+(queue), `results/multipolicy/make_figures.py` (figures and tables, CPU only),
+`videoqa/multipolicy_heads.py` (head analysis), `videoqa/inference_efficiency.py`
+(measured latency / memory). Tests: `tests/test_multipolicy.py`.
+
+## Design
+
+**Policies** (per KV head; a policy is `(kind, W, grouping)`, written `R`, `S256`, `C256:frame`):
+
+- `R`: full attention.
+- `S(W)`: 64 sink tokens + the W most recent tokens.
+- `C(W, g)`: S(W) plus one compensation token per segment. Its key is the mean of the
+  segment's post-RoPE keys, its value is the mean of its values, and its logit gets
+  +ln(n), where n is the number of tokens averaged. With post-RoPE means, q·k̄ is exactly
+  the mean of the n logits, so the token carries the softmax mass of n tokens at that mean
+  logit. That is exact when the logits inside the segment are equal and a Jensen lower
+  bound otherwise. (Test: `test_log_bias_equals_attending_all_tokens`.)
+- Groupings are defined by density, so a policy means the same thing at 16 and 64 frames:
+  `global` (1 segment, Razor-style), `4frames`, `frame`, and the non-temporal control
+  `strided16` (segment j = frames j, j+16, ...). Text-only prompts use complete 196-token
+  blocks after the sinks as "frames".
+- Visibility: a query sees a segment's token only once the segment is complete (its last
+  token comes before the query). Simplifications:
+  - The summary covers the whole segment, even where part of it is still in the query's
+    recent window, so those tokens are counted twice.
+  - Sink tokens are excluded from segments. With about 14 prompt tokens before the video,
+    frame 0 loses about 50 of its tokens to the sinks; n counts what is actually averaged.
+  - At decode time the compensation tokens are fixed after prefill.
+
+**KV cost per head** (actual tokens; R ≈ 12,620 at 64 frames):
+
+| policy | 16 frames | 32 frames | 64 frames |
+|---|---|---|---|
+| R | 3,212 | 6,348 | 12,620 |
+| S256 | 320 | 320 | 320 |
+| C256:global | 321 | 321 | 321 |
+| C256:4frames | 324 | 328 | 336 |
+| C256:frame | 336 | 352 | 384 |
+
+**S and C cost nearly the same KV.** At B = 0.25 each R head costs about 40 S/C heads, so
+the budget decides R vs non-R. The learned S-vs-C choice is effectively a free quality
+choice: Exp1 is really "R vs C" wherever C helps. Every assignment json and summary
+therefore reports the S/C/R counts (`type_counts`), and the head analysis reports each
+head's margin p(C) − p(S): heads with |margin| > 0.5 clearly prefer one; heads with
+|margin| < 0.1 are indifferent.
+
+**Gate (hierarchical; user change, replacing the flat softmax over policies).** Per KV head:
+
+- A type gate over the head types present: `p_type = softmax(z_type / τ)` over {R, S, C}.
+- For every type with more than one option, a parameter gate: `p_param|t = softmax(z_t / τ)`.
+  In Exp2 these are S's windows, and C's (W × granularity) set.
+- Branch weight = `p_type(t) · p_param(o | t)`. Output = Σ weight · O_branch.
+- A type with a single option has no parameter gate. "C with fixed granularity" is
+  therefore just a policy list with one C entry, e.g. Exp1.
+- The options per type are simply the policies of that kind in the list.
+  `GateSpec` (multipolicy.py) builds both levels from it.
+
+**Attention in training.** R uses fused causal SDPA. All S/C branches share the sink and
+recent keys, so they run in one blockwise pass (`mixed_local_attention`, block 512):
+
+- one score matrix over sink + recent(max W) + compensation keys;
+- one exp against a shared, stop-gradient row max;
+- a per-branch normaliser Z_i;
+- the mix weights w_i / Z_i folded in before the value products: one per distinct W,
+  plus one for the compensation tokens.
+
+No dense L×L masks; `mx.checkpoint` per layer.
+
+**Loss.** `distill + λ · E[KV fraction] + λ2 · E[non-R cost / cost_S256]`:
+
+- `distill` is the existing hidden-state MSE on the answer tokens (loss.py).
+- `E[KV fraction]` = mean over the 112 KV heads of Σ_i w_i cost_i / cost_R, with costs at
+  64 frames. That is the brief's Σ_h normalisation divided by 112, so λ here equals
+  112 · λ_Σh. It is also directly comparable to the old L1 on mean(gate), which ≈ the
+  fraction of R heads.
+- λ = 0.5, the value of the warm-start 7B runs (text `7b_lam0.5`, video
+  `7b_vnbench_f32_lam0.5`). Under it the old video run settled at mean gate ≈ 0.62. The
+  extra non-R options lower the distillation cost of leaving R, so the R share should fall
+  into the 25–50% target. Hard assignment then ranks heads by p_R under the budget anyway.
+- λ2 = 0 (optional flag `--reg2-weight`). It was briefly on, then reverted by the user:
+  the objective is the true accuracy-vs-memory trade-off with actual KV token costs.
+- τ goes linearly from 1.0 to 0.1 over the run, on both gate levels, and is logged every step.
+
+**Init.** Warm start for both exp1 and duo_retrain from the element-wise mean of the 7B
+text gates (`runs/7b_lam0.5`) and video gates (`runs/7b_vnbench_f32_lam0.5`):
+
+- The mean is saved in `results/multipolicy/init_gates_mean_text_video.npy`.
+- Both inputs are (28, 4), in the original head order: train.py's gated_forward refuses
+  reordered heads. The two gate sets correlate at r = 0.72.
+- p_R = clip(mean, 0.05, 0.95). S and C split the rest equally; C's options are uniform.
+
+**Data.** Alternating video and text samples, 50/50:
+
+- even steps: VNBench train-split needle videos at 16 frames, from the existing
+  `videoqa/train_gates.py` generator;
+- odd steps: text multi-passkey samples, 1–4k tokens, from `duoattention/data.py`.
+
+The VNBench split is by haystack: train uses the MSRVTT and ActivityNet haystacks (100
+haystacks, 900 questions); test uses the NExT-QA haystacks (50). The training script
+asserts the two are disjoint at start-up.
+
+**Hard assignment at budget B** (`videoqa.assign_multipolicy`), with actual per-head KV
+tokens (S = 320, C256:frame = 384, R ≈ 12.6k at 64 frames; `--frames N` recomputes them):
+
+1. Rank heads by p_R and give R to the top heads while total KV ≤ B · full KV.
+2. Each other head takes the argmax over its non-R types by p_type.
+3. If that type has options, take the argmax of p_param.
+
+Both gate levels are saved in the json. `--allowed` restricts to a policy subset and
+renormalises both levels. `--swap-c g` rewrites an assignment so every C head uses
+grouping g (no retraining).
+
+**Eval.**
+
+- `videoqa/inference.py --assignment J` simulates the per-head policies with the same
+  kernel during a single-pass prefill (no cache; the answer is read from the last
+  position). KV is analytic: `kv_tokens`, `kv_fraction`, `kv_bytes` and `kv_per_policy`
+  per row.
+- `--subset 60` selects 20 fixed seeded questions per retrieval task (try 0). These are
+  ids of `results/vnbench/videog_v1_7b_full_f64.jsonl`, the full-attention reference
+  (0.850 on the subset), which is not rerun.
+- `textqa/inference.py --assignment J` does NIAH generation with a per-layer cache: the
+  prefill stores the full KV plus the compensation tokens, and each decode step applies
+  dense per-policy masks.
+- **C's cache is simulated.** Accuracy runs use masks over a full cache, and C's memory
+  is analytic. Measured latency and peak memory (`videoqa/inference_efficiency.py`)
+  exist only for full attention and R/S DuoAttention (the real DuoKVCache). A real C
+  cache would be small: after prefill, append the F summary K/V once to the streaming
+  heads' cache, with the ln(n) bias in the decode mask.
+- Old DuoAttention results are put on the same axis with
+  `python -m videoqa.assign_multipolicy --sparsity-to-budget 0.75 0.5` (actual token
+  counts). For example, s0.75 gives B = 0.269 and s0.5 gives B = 0.513 at 64 frames.
+  New runs at B = 0.25 therefore use about 7% less KV than old s0.75.
+
+## Experiments
+
+| run | policies | learned |
+|---|---|---|
+| `exp1_3types` | `R,S256,C256:frame` | type gate only |
+| `duo_retrain` | `R,S256` | type gate (R vs S): the fair DuoAttention baseline, same data, steps, init and λ |
+| `exp2` (not queued) | `R,S128,S256,S512,C128:global,C128:4frames,C128:frame,C256:global,C256:4frames,C256:frame` | type gate + S window gate (3) + C (W × granularity) gate (6): 10 branches |
+
+Presets live in `multipolicy.py` (`EXP1_POLICIES`, `DUO_POLICIES`, `EXP2_POLICIES`,
+`FLAT5_POLICIES`), and `--policies` also takes an explicit list.
+
+**Stretch 2 (variable W)** only needs a policy list, e.g. `--policies exp2`, or
+`R,S128,S512,C128:frame`. The kernel already handles distinct windows, and the parameter
+gates are built automatically. Because the window cost gaps are only 1–4% of R, consider
+`--reg2-weight` (cost relative to S256) for exp2, so the parameter gates do not drift to
+the largest W.
+
+**Stretch 1 (per-modality gates)**:
+
+- Add a second gate tensor (a second `GateSpec` params dict).
+- In `multipolicy_attention`, pick the weights per query by token type (video vs text),
+  so the weights become (B, Hkv, 1, L, P) instead of (Hkv, P). `mixed_local_attention`
+  only needs that broadcast.
+- Pass `is_visual = ids == video_token_index` down, as the comp spec is passed today.
+
+## Commands
+
+All from the worktree root:
+
+```
+export PYTHONPATH=$PWD/mlx_vlm HF_HUB_OFFLINE=1
+PY=/Users/parker/tinyML-final-project/mlx_vlm/.venv/bin/python
+MODEL=$HOME/models/llava-onevision-qwen2-7b-ov-4bit
+INIT=results/multipolicy/init_gates_mean_text_video.npy
+```
+
+- Unit tests (CPU): `$PY -m pytest -q tests/test_multipolicy.py`
+- 0.5B smoke test + 7B step-time benchmark (each waits for a free GPU):
+  `bash scripts/bench_multipolicy.sh` (logs in `results/multipolicy/bench/`)
+- One training run by hand:
+  `nice -n 10 $PY -u -m videoqa.train_gates_multipolicy --policies exp1 --run-name exp1_3types --model $MODEL --init-gates $INIT --steps 100 --frames 16 --reg-weight 0.5 --lr 0.1`.
+  Add `--resume` to continue from `results/multipolicy/<run>/checkpoint.safetensors`
+  (saved every 5 steps).
+- Assignment:
+  `$PY -m videoqa.assign_multipolicy results/multipolicy/exp1_3types --budget 0.25 [--frames 32] [--allowed R,S256]`
+- C swap:
+  `$PY -m videoqa.assign_multipolicy results/multipolicy/exp1_3types/assign_B0.25.json --swap-c global`
+- VNBench eval:
+  `$PY -u -m videoqa.inference --dataset vnbench --model $MODEL --name mp_exp1_3types_B0.25 --subset 60 --assignment results/multipolicy/exp1_3types/assign_B0.25.json`
+- NIAH:
+  `$PY -u -m textqa.inference --model $MODEL --name mp_exp1_3types_B0.25 --samples 10 --assignment ...`
+- NExT-QA:
+  `$PY -u -m videoqa.inference --dataset nextqa --model $MODEL --name mp_exp1_3types_B0.25 --limit 100 --assignment .../assign_B0.25_f32.json`
+- Figures and tables (CPU, partial results OK): `python3 results/multipolicy/make_figures.py`.
+  It writes `figures/` and `tables.md`, with exact McNemar tests on the same ids.
+- Head analysis:
+  `python3 videoqa/multipolicy_heads.py results/multipolicy/profile_7b.jsonl results/multipolicy/exp1_3types/assign_B0.25.json`
+
+### Queue runner (pause / insert)
+
+`scripts/multipolicy_runner.py` runs `results/multipolicy/queue.txt` top to bottom:
+
+- **Taking jobs.** It re-reads the file before every job, so you can edit, insert, reorder
+  or delete lines at any time; the running job is not affected. See the runner docstring
+  for the job syntax: `train`, `assign`, `swap`, `vnbench`, `niah`, `nextqa`, `profile`,
+  `analysis`, `efficiency`, `sh`.
+- **Done and failed jobs.** A finished job's line moves to `queue_done.txt`. A job that
+  fails 3 times moves to `queue_failed.txt`.
+- **Waiting for the GPU.** Before each GPU job it waits until no other model process runs
+  (the shared `busy()` pattern) and free memory is at least 20%. Jobs run under `nice -n 10`.
+- **Resuming.** Every job resumes: training from its checkpoint, evals from their jsonl.
+
+```
+nohup python3 scripts/multipolicy_runner.py >> results/multipolicy/runner.log 2>&1 &
+SPS=<s/step> python3 scripts/multipolicy_runner.py plan     # ETAs for the current queue
+```
+
+- **Insert Exp2 next:** add a line at the top of `queue.txt` (just below the comments),
+  e.g. `train exp2 exp2 --steps 100 --frames 16 --reg-weight 0.5 --lr 0.1`. It starts
+  when the current job ends.
+- **Pause:** `touch results/multipolicy/PAUSE`. No new job starts; `rm` it to continue.
+- **Preempt now:** `touch PAUSE`, then kill the running job's python process. Its line
+  stays in the queue and the try is not counted. Insert your line, then `rm PAUSE`.
+  The killed job resumes later.
+
+## Status / results
+
+See `tables.md` (generated) and the sections below, filled in as runs finish.

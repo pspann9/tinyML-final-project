@@ -67,10 +67,11 @@ def main():
     lm = model.language_model
     if a.duo_assignment:
         asg = json.loads(Path(a.duo_assignment).read_text())["assignment"]
-        if any(n[0] == "C" for row in asg for n in row):
-            p.error("C policies have no real cache; use an R/S assignment")
+        bad = {n for row in asg for n in row} - {"R", "S256"}
+        if bad:
+            p.error(f"only R and S256 heads have a real cache here (DuoKVCache, recent 256); got {sorted(bad)}")
         heads = [[h for h, n in enumerate(row) if n == "R"] for row in asg]
-        set_duo_attention(lm, True, retrieval_heads=heads)
+        set_duo_attention(lm, True, retrieval_heads=heads, sink_size=64, recent_size=256)
     rows = fixed_subset(load_rows("vnbench", "test"), 20)[:: max(1, 60 // a.prompts)][: a.prompts]
     with open(a.out, "a") as f:
         for chunk in a.chunks:

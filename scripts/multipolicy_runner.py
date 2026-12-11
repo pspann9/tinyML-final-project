@@ -24,7 +24,7 @@ Job lines (`#` starts a comment):
   niah TAG ASSIGN_JSON|none [args]         textqa NIAH 4k/8k/16k, 10 samples per (task, length)
   nextqa TAG ASSIGN_JSON|none [args]       100-question fixed subset, 32 frames
   profile                                  7B full-attention attention profile, 20 questions
-  efficiency NAME [--duo-assignment J]     measured latency / peak memory (full or R/S only)
+  efficiency NAME [--duo-assignment J | --assignment J]  measured latency / peak memory
   analysis ASSIGN_JSON                     head analysis figure/table (system python3)
   sh COMMAND...                            any shell command (run from the worktree)
 Relative paths are under results/multipolicy/.
@@ -235,9 +235,10 @@ def do(line):
                     "--out", str(OUT / "head_analysis")], OUT / "head_analysis.log") == 0  # fmt: skip
     if kind == "efficiency":
         name, extra = a[0], a[1:]
-        if "--duo-assignment" in extra:
-            i = extra.index("--duo-assignment") + 1
-            extra[i] = path(extra[i])
+        for flag in ("--duo-assignment", "--assignment"):
+            if flag in extra:
+                i = extra.index(flag) + 1
+                extra[i] = path(extra[i])
         f = OUT / "efficiency.jsonl"
         if f.exists() and any(json.loads(l)["config"] == name for l in open(f)):
             return True

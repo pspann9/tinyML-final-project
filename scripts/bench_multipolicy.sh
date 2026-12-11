@@ -2,9 +2,9 @@
 # Pre-launch checks, sequential, each after the GPU is free:
 #  1. 0.5B smoke: 10 exp1 training steps + 2 exp2 steps, hard assignment at
 #     B=0.25, 5-question VNBench eval (16 frames) and 1 NIAH sample with --assignment
-#  2. 7B benchmark: 5 steps (longest video prompts / 4096-token text,
-#     alternating) at 16 frames for exp1 (3 branches) and exp2 (10 branches).
-#     s/step = mean of steps 1-4 (step 0 is warmup); peak from the log.
+#  2. 7B benchmark: 5 steps (longest video prompts / longest text samples,
+#     alternating) for exp1 (3 branches) and exp2 (10 branches) at 16 and 32
+#     frames. s/step = mean of steps 1-4 (step 0 is warmup), per sample kind.
 # Logs: results/multipolicy/bench/*.log
 P=${RUN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}; cd $P || exit 1
 PY=${PY:-/Users/parker/tinyML-final-project/mlx_vlm/.venv/bin/python}
@@ -39,16 +39,23 @@ if [ "${SKIP_SMOKE:-0}" != 1 ]; then
   say "0.5B smoke OK: $(grep -E '^\[' $B/smoke05b_niah.log | tail -1)"
 fi
 
-for pol in ${BENCH_POLICIES:-exp1 exp2}; do
-  wait_gpu; say "7B bench $pol: 5 steps, 16 frames"
-  $T --policies $pol --run-name bench7b_$pol --model $M7 --init-gates $G7 --steps 5 --frames 16 --bench > $B/bench7b_$pol.log 2>&1 || say "FAILED bench $pol"
-  grep '^step' $B/bench7b_$pol/log.txt | sed -E 's/.*step ([0-9]+): ([a-z]+) tokens ([0-9]+).*\| ([0-9.]+)s peak ([0-9.]+)GiB/step \1 \2 \3 tokens \4 s peak \5 GiB/'
-  $PY - <<EOF
-import re
-rows=[l for l in open("$B/bench7b_$pol/log.txt") if l.startswith("step")]
-s=[float(re.search(r"\| ([0-9.]+)s peak", l).group(1)) for l in rows[1:]]
-pk=max(float(re.search(r"peak ([0-9.]+)GiB", l).group(1)) for l in rows)
-print(f"RESULT $pol: sec/step={sum(s)/max(len(s),1):.1f} (steps 1-{len(rows)-1}) peak={pk:.2f} GiB")
-EOF
+# config:frames; text haystack max scales with the video length (32 frames: up to ~7k tokens)
+for cf in ${BENCH_CONFIGS:-exp1:16 exp1:32 exp2:16 exp2:32}; do
+  pol=${cf%%:*}; fr=${cf##*:}; tmax=6144; [ $fr -ge 32 ] && tmax=7168
+  n=bench7b_${pol}_f$fr; rm -rf $B/$n
+  wait_gpu; say "7B bench $pol: 5 steps, $fr frames, text max $tmax"
+  $T --policies $pol --run-name $n --model $M7 --init-gates $G7 --steps 5 --frames $fr --text-context-max $tmax --bench > $B/$n.log 2>&1 || say "FAILED bench $pol f$fr (see $B/$n.log)"
+  [ -f $B/$n/log.txt ] || continue
+  grep '^step' $B/$n/log.txt | sed -E 's/.*step ([0-9]+): ([a-z]+) tokens ([0-9]+).*\| ([0-9.]+)s peak ([0-9.]+)GiB/step \1 \2 \3 tokens \4 s peak \5 GiB/'
+  BLOG=$B/$n/log.txt TAG="$pol f$fr" $PY - <<'PYEOF'
+import os, re
+rows = [l for l in open(os.environ["BLOG"]) if l.startswith("step")]
+sec = lambda l: float(re.search(r"\| ([0-9.]+)s peak", l).group(1))
+v = [sec(l) for l in rows[1:] if ": video" in l]
+t = [sec(l) for l in rows[1:] if ": text" in l]
+pk = max(float(re.search(r"peak ([0-9.]+)GiB", l).group(1)) for l in rows)
+m = lambda x: sum(x) / len(x) if x else float("nan")
+print(f"RESULT {os.environ['TAG']}: video s/step={m(v):.1f} text s/step={m(t):.1f} mean={m(v + t):.1f} (steps 1-{len(rows) - 1}) peak={pk:.2f} GiB")
+PYEOF
 done
 say "BENCH DONE"

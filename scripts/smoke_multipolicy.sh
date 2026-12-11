@@ -19,7 +19,7 @@ rm -rf $O/init_meangates
 PYTHONPATH=$SMOKE_ROOT/mlx_vlm HF_HUB_OFFLINE=1 $PY -m videoqa.assign_multipolicy $O/init_meangates --from-init $G05 --policies exp1 > $O/smoke_init.log 2>&1 || { echo "SMOKE FAILED init_meangates"; exit 1; }
 PYTHONPATH=$SMOKE_ROOT/mlx_vlm HF_HUB_OFFLINE=1 $PY -m videoqa.assign_multipolicy $O/init_meangates --budget 0.25 >> $O/smoke_init.log 2>&1 || { echo "SMOKE FAILED init assign"; exit 1; }
 # same queue, 3 training steps; the 7B full-attention reference rows are not in the subset files for 0.5B
-sed -E 's/--steps 100/--steps 3/' $SRC/results/multipolicy/queue.txt | sed -E 's/^# (vnfull)/\1/' > $O/queue.txt
+sed -E 's/--steps 100/--steps 3/; /^train exp1_3types/s/--frames 16/--frames-choices 16,32/' $SRC/results/multipolicy/queue.txt | sed -E 's/^# (vnfull)/\1/' > $O/queue.txt
 cd $SMOKE_ROOT
 RUN_ROOT=$SMOKE_ROOT MP_SMOKE=1 MP_MODEL=llava-hf/llava-onevision-qwen2-0.5b-ov-hf MP_INIT=$G05 PY=$PY \
   python3 $SMOKE_ROOT/scripts/multipolicy_runner.py > $O/runner.log 2>&1

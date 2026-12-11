@@ -18,6 +18,7 @@ Add --resume (same arguments) to continue from the last checkpoint.
 import argparse
 import hashlib
 import json
+import random
 import os
 import time
 from pathlib import Path
@@ -66,7 +67,7 @@ def tau_at(step, steps, start, end):
     return start + (end - start) * step / max(steps - 1, 1)
 
 
-HASHED = ("policies", "steps", "frames", "lr", "reg_weight", "reg2_weight", "tau_start", "tau_end",
+HASHED = ("policies", "steps", "frames", "frames_choices", "lr", "reg_weight", "reg2_weight", "tau_start", "tau_end",
           "seed", "text_context_min", "text_context_max", "model")  # fmt: skip
 
 
@@ -220,7 +221,14 @@ def train(args):
     model, processor = load(args.model)
     lm = model.language_model
     nl, n_kv = len(lm.layers), lm.layers[0].self_attn.n_kv_heads
-    video = tg.video_samples(rows, args.frames, seed=args.seed)(model, processor)
+    if args.frames_choices:  # seeded per-sample frame count; same row order as a fixed-frames run
+        choices = [int(x) for x in args.frames_choices.split(",")]
+        by_f = {f: tg.video_samples(rows, f, seed=args.seed)(model, processor) for f in choices}
+        frames_of = lambda k: random.Random(f"{args.seed}-{k}").choice(choices)
+        video = lambda k: by_f[frames_of(k)](k)
+        log(f"frames per video sample: seeded choice of {choices}; first 10: {[frames_of(k) for k in range(10)]}")
+    else:
+        video = tg.video_samples(rows, args.frames, seed=args.seed)(model, processor)
     text = text_samples(processor, args.text_context_min, args.text_context_max)
     vtok = model.config.video_token_index
 
@@ -305,6 +313,7 @@ def build_parser():
     p.add_argument("--model", default=MODEL_ID)
     p.add_argument("--steps", type=int, default=100)
     p.add_argument("--frames", type=int, default=16)
+    p.add_argument("--frames-choices", default=None, help="e.g. 16,32: each video sample draws its frame count (seeded); overrides --frames")
     p.add_argument("--lr", type=float, default=0.1)
     p.add_argument("--reg-weight", type=float, default=0.5, help="lambda on the expected KV fraction")
     p.add_argument("--reg2-weight", type=float, default=0.0, help="lambda2 on non-R cost / cost_S256")

@@ -27,6 +27,7 @@ from mlx_vlm.models.qwen2.duoattention.head_selection import set_duo_attention  
 from mlx_vlm.models.qwen2.duoattention.multipolicy import (  # noqa: E402
     assignment_weights,
     bounded_cache_nbytes,
+    kv_dims,
     comp_spec_for_ids,
     multipolicy_forward,
     parse_policies,
@@ -100,8 +101,9 @@ def main():
         heads = [[h for h, n in enumerate(row) if n == "R"] for row in asg]
         set_duo_attention(lm, True, retrieval_heads=heads, sink_size=64, recent_size=256)
     mp = None
-    per_tok = 2 * lm.head_dim * 2  # K + V, fp16, per head per token
-    nl, nkv = len(lm.layers), lm.n_kv_heads
+    head_dim, nkv = kv_dims(lm)
+    per_tok = 2 * head_dim * 2  # K + V, fp16, per head per token
+    nl = len(lm.layers)
     names = [["R"] * nkv for _ in range(nl)]  # full attention
     pols = parse_policies("R")
     if a.duo_assignment:

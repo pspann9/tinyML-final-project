@@ -565,3 +565,13 @@ def test_eval_signature_refuses_stale_rows(tmp_path):
     out.write_text(json.dumps({"id": 1}) + "\n")  # legacy row without a signature
     with pytest.raises(SystemExit):
         check_resume(out, sig)
+
+
+def test_kv_dims_on_llava_onevision_language_model():
+    """The eval code runs on llava_onevision's LanguageModel, which has no
+    head_dim / n_kv_heads attributes (AttributeError before the fix)."""
+    from mlx_vlm.models.llava_onevision.language import LanguageModel as OVLM
+    from mlx_vlm.models.qwen2.duoattention.multipolicy import kv_dims
+
+    lm = OVLM(config(6, 3, 8, layers=2))
+    assert kv_dims(lm) == (8, 3)

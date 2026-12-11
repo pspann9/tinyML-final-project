@@ -497,6 +497,13 @@ def _build_bounded_cache(cache, keys, values, weights, policies, comp, sink, L):
     mx.eval([a for g in groups for a in g.values() if isinstance(a, mx.array)])
 
 
+def kv_dims(lm):
+    """(head_dim, n_kv_heads) of a language model; works for both the qwen2
+    and the llava_onevision LanguageModel (which has neither attribute)."""
+    attn = lm.layers[0].self_attn
+    return lm.config.hidden_size // attn.n_heads, attn.n_kv_heads
+
+
 def bounded_cache_nbytes(cache_list) -> int:
     """Bytes held by bounded multi-policy caches (keys, values, summaries)."""
     return sum(

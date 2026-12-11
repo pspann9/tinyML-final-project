@@ -36,6 +36,7 @@ from mlx_vlm.models.qwen2.duoattention.pooled import (  # noqa: E402
     set_pooled_frames,
 )
 from mlx_vlm.models.qwen2.duoattention.multipolicy import (  # noqa: E402
+    kv_dims,
     assignment_weights,
     comp_spec_for_ids,
     multipolicy_forward,
@@ -113,7 +114,7 @@ def answer_assignment(model, processor, frames, row, mp):
     letter_ids = [processor.tokenizer.encode(l, add_special_tokens=False)[0] for l in letters]
     option_logits = logits[mx.array(letter_ids)].astype(mx.float32)
     best = int(mx.argmax(option_logits))
-    acct = kv_accounting(mp["assignment"], mp["policies"], len(frames), ids.shape[1], lm.head_dim)
+    acct = kv_accounting(mp["assignment"], mp["policies"], len(frames), ids.shape[1], kv_dims(lm)[0])
     return letters[best], option_logits.tolist(), acct, ids.shape[1]
 
 

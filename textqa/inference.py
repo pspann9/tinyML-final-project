@@ -33,6 +33,7 @@ from mlx_vlm import load  # noqa: E402
 from mlx_vlm.models.cache import cache_nbytes  # noqa: E402
 from mlx_vlm.models.qwen2.duoattention.head_selection import set_duo_attention  # noqa: E402
 from mlx_vlm.models.qwen2.duoattention.multipolicy import (  # noqa: E402
+    kv_dims,
     SINK,
     TOKENS_PER_FRAME,
     assignment_weights,
@@ -105,7 +106,7 @@ def generate_assignment(model, processor, prompt, max_new_tokens, mp):
         out.append(token)
         hidden = step(mx.array([[token]]))
     L = ids.shape[1]
-    acct = kv_accounting(mp["assignment"], pols, max(0, (L - SINK) // TOKENS_PER_FRAME), L, lm.head_dim)
+    acct = kv_accounting(mp["assignment"], pols, max(0, (L - SINK) // TOKENS_PER_FRAME), L, kv_dims(lm)[0])
     return tok.decode(out), acct, L
 
 

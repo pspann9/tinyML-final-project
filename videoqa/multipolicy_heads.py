@@ -83,6 +83,9 @@ def main():
     asg = json.loads(Path(a.assignment).read_text())
     types = asg["types"]
     p_type = np.array(asg["p_type"])  # (L, Hkv, T)
+    if "log_w_tau1" in asg:  # tau = 1, from the logits: comparable across runs
+        lw = np.exp(np.array(asg["log_w_tau1"]))
+        p_type = np.stack([lw[..., [i for i, n in enumerate(asg["policies"]) if n[0] == t]].sum(-1) for t in types], -1)
     names = asg["assignment"]
     nl, nh = len(names), len(names[0])
     pt = {t: p_type[..., types.index(t)] if t in types else np.zeros((nl, nh)) for t in "RSC"}

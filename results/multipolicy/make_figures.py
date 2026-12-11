@@ -240,6 +240,9 @@ def main():
         nl, nh = len(names), len(names[0])
         types = a["types"]
         pt = np.array(a["p_type"])
+        if "log_w_tau1" in a:  # type probabilities at tau = 1 from the logits (comparable across runs)
+            lw = np.exp(np.array(a["log_w_tau1"]))
+            pt = np.stack([lw[..., [i for i, n in enumerate(a["policies"]) if n[0] == t]].sum(-1) for t in types], -1)
         code = {"R": 0, "S": 1, "C": 2}
         grid = np.array([[code[n[0]] for n in row] for row in names]).T  # (nh, nl)
         from matplotlib.colors import ListedColormap

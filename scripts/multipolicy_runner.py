@@ -190,6 +190,9 @@ def do(line):
         return ok
     if kind == "assign":
         run_dir, budget, extra = path(a[0]), a[1], a[2:]
+        if "--r-heads-from" in extra:
+            i = extra.index("--r-heads-from") + 1
+            extra[i] = path(extra[i])
         return run([PY, "-m", "videoqa.assign_multipolicy", run_dir, "--budget", budget] + extra, OUT / "assign.log") == 0
     if kind == "swap":
         return run([PY, "-m", "videoqa.assign_multipolicy", path(a[0]), "--swap-c", a[1]], OUT / "assign.log") == 0

@@ -12,6 +12,11 @@ def gated_attention(
     sink_size: int = 64,
     recent_size: int = 256,
 ) -> mx.array:
+    if getattr(attn, "is_reordered", False):
+        raise ValueError(
+            "gated_attention needs the original head order; call "
+            "set_duo_attention(lm, False) before training gates"
+        )
     B, L, D = x.shape
 
     queries, keys, values = attn.q_proj(x), attn.k_proj(x), attn.v_proj(x)

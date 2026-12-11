@@ -1,0 +1,329 @@
+"""Multi-policy gates (duoattention/multipolicy.py), on small random tensors,
+on the CPU. Each branch is checked against an independent dense float32
+oracle; C(global) / C(frame) against the probe's razor / p=1 code."""
+
+import math
+
+import mlx.core as mx
+import numpy as np
+import pytest
+
+from .duo_reference import config
+from mlx_vlm.models.qwen2.duoattention.multipolicy import (
+    GateSpec,
+    Policy,
+    assignment_weights,
+    build_comp_spec,
+    compensation_kv,
+    expected_memory,
+    group_frames,
+    hard_assignment,
+    mixed_local_attention,
+    multipolicy_attention,
+    parse_policies,
+    policy_costs,
+    text_frame_spans,
+    video_frame_spans,
+)
+from mlx_vlm.models.qwen2.duoattention.pooled import FrameLayout, PooledConfig, pooled_kv
+from mlx_vlm.models.qwen2.duoattention.streaming import streaming_attention
+from mlx_vlm.models.qwen2.language import Attention
+
+mx.set_default_device(mx.cpu)
+
+SINK, W, TPF, START, F = 3, 10, 16, 5, 5
+L = START + F * TPF + 7  # 7 text tokens after the video
+SPANS = video_frame_spans(START, F, TPF)
+POLICIES = parse_policies("R,S10,C10:global,C10:4frames,C10:frame,C10:strided16,S6,C6:frame")
+LOCAL = [p for p in POLICIES if p.kind != "R"]
+
+
+def rand_qkv(H=4, Hkv=2, D=8, length=L, seed=0):
+    mx.random.seed(seed)
+    q = mx.random.normal((1, H, length, D))
+    k = mx.random.normal((1, Hkv, length, D))
+    v = mx.random.normal((1, Hkv, length, D))
+    return q, k, v
+
+
+def oracle_segments(policy, spans, length, sink):
+    """[(positions, visible_from)] written out directly from the definition."""
+    if policy.kind != "C":
+        return []
+    n = len(spans)
+    if policy.grouping == "global":
+        groups = [list(range(n))]
+    elif policy.grouping == "frame":
+        groups = [[f] for f in range(n)]
+    elif policy.grouping == "4frames":
+        groups = [list(range(f, min(n, f + 4))) for f in range(0, n, 4)]
+    else:
+        groups = [[f for f in range(n) if f % 16 == j] for j in range(min(16, n))]
+    out = []
+    for g in groups:
+        pos = [p for f in g for p in range(*spans[f]) if sink <= p < length]
+        if pos:
+            out.append((pos, max(pos) + 1))
+    return out
+
+
+def dense_policy(q, k, v, scale, sink, policy, spans):
+    """(B, H, L, D) float32: one policy for every head, dense masks."""
+    B, H, Lq, D = q.shape
+    G = H // k.shape[1]
+    qi = np.arange(Lq)[:, None]
+    ki = np.arange(Lq)[None]
+    if policy.kind == "R":
+        allowed = qi >= ki
+    else:
+        allowed = (qi >= ki) & ((ki < sink) | (qi - ki < policy.window))
+    segs = oracle_segments(policy, spans, Lq, sink)
+    outs = []
+    for h in range(H):
+        kh, vh = k[:, h // G].astype(mx.float32), v[:, h // G].astype(mx.float32)
+        s = (q[:, h].astype(mx.float32) @ kh.swapaxes(-1, -2)) * scale
+        s = mx.where(mx.array(allowed), s, -mx.inf)
+        vals = vh
+        for pos, vis in segs:
+            idx = mx.array(pos)
+            km, vm = kh[:, idx].mean(axis=1), vh[:, idx].mean(axis=1)  # (B, D)
+            col = (q[:, h].astype(mx.float32) @ km[..., None]) * scale + math.log(len(pos))
+            col = mx.where(mx.array(np.arange(Lq) >= vis)[:, None], col, -mx.inf)
+            s = mx.concatenate([s, col], axis=-1)
+            vals = mx.concatenate([vals, vm[:, None]], axis=1)
+        outs.append(mx.softmax(s, axis=-1) @ vals)
+    return mx.stack(outs, axis=1)
+
+
+def run_local(q, k, v, weights, policies=LOCAL, spans=SPANS, block=8, sink=SINK):
+    comp = build_comp_spec(spans, q.shape[2], policies, sink)
+    ck = cv = None
+    if comp is not None:
+        ck, cv = compensation_kv(k, v, comp)
+    return mixed_local_attention(
+        q, k, v, 0.35, sink, [p.window for p in policies], weights, ck, cv, comp, block
+    )
+
+
+@pytest.mark.parametrize("block", [8, 23, 512])
+@pytest.mark.parametrize("pi", range(len(LOCAL)))
+def test_one_hot_branch_matches_dense(pi, block):
+    q, k, v = rand_qkv()
+    w = mx.zeros((2, len(LOCAL)))
+    w[:, pi] = 1.0
+    out = run_local(q, k, v, w, block=block)
+    ref = dense_policy(q, k, v, 0.35, SINK, LOCAL[pi], SPANS)
+    assert mx.allclose(out, ref, atol=1e-5).item()
+
+
+def test_soft_mix_and_gqa_match_dense():
+    """Different weights per KV head; heads of a group share them."""
+    H, Hkv = 6, 3
+    q, k, v = rand_qkv(H, Hkv)
+    w = mx.softmax(mx.random.normal((Hkv, len(LOCAL)), key=mx.random.key(1)) * 2, axis=-1)
+    out = run_local(q, k, v, w)
+    refs = [dense_policy(q, k, v, 0.35, SINK, p, SPANS) for p in LOCAL]
+    G = H // Hkv
+    wq = mx.repeat(w, G, axis=0)  # (H, P): head h uses KV head h // G
+    ref = sum(wq[:, i].reshape(1, H, 1, 1) * r for i, r in enumerate(refs))
+    assert mx.allclose(out, ref, atol=1e-5).item()
+
+
+def test_compensation_is_causal():
+    """Changing tokens at positions >= t never changes outputs before t."""
+    q, k, v = rand_qkv()
+    w = mx.ones((2, len(LOCAL))) / len(LOCAL)
+    base = run_local(q, k, v, w)
+    for t in [START + TPF - 1, START + TPF, START + 3 * TPF + 2, L - 3]:
+        k2, v2 = mx.array(k), mx.array(v)
+        k2[:, :, t:] = 7.0
+        v2[:, :, t:] = -9.0
+        out = run_local(q, k2, v2, w)
+        assert mx.allclose(out[:, :, :t], base[:, :, :t], atol=1e-6).item(), t
+
+
+def test_visibility_boundaries():
+    comp = build_comp_spec(SPANS, L, parse_policies("C10:frame"), SINK)
+    assert comp.visible_from.tolist() == [e for _, e in SPANS]
+    assert comp.sizes == [TPF] * F
+    # Sinks are excluded from segments and n counts what is averaged.
+    spans = video_frame_spans(1, 2, TPF)
+    comp = build_comp_spec(spans, 40, parse_policies("C10:frame"), SINK)
+    assert comp.sizes == [TPF - (SINK - 1), TPF]
+    assert np.allclose(np.array(comp.bias), np.log(comp.sizes))
+
+
+def test_log_bias_equals_attending_all_tokens():
+    """n tokens sharing one key with different values == one token with that
+    key, ln(n) on its logit and their mean value."""
+    q, k, v = rand_qkv(H=2, Hkv=1)
+    frame = SPANS[1]
+    k[:, :, frame[0] : frame[1]] = k[:, :, frame[0] : frame[0] + 1]  # same key
+    pol = Policy("C", W, "frame")
+    out = run_local(q, k, v, mx.ones((1, 1)), policies=[pol], spans=[frame])
+    # Oracle: streaming mask plus every raw token of the frame (once complete).
+    qi, ki = np.arange(L)[:, None], np.arange(L)[None]
+    allowed = (qi >= ki) & ((ki < SINK) | (qi - ki < W))
+    in_frame = (ki >= frame[0]) & (ki < frame[1]) & (qi >= frame[1])
+    allowed = allowed | in_frame
+    # Raw frame tokens inside the window are counted twice by the C policy
+    # (raw + summary); the oracle counts them twice too.
+    double = in_frame & (qi - ki < W)
+    outs = []
+    for h in range(2):
+        s = (q[:, h] @ k[:, 0].swapaxes(-1, -2)) * 0.35
+        s = s + mx.array(np.where(double, math.log(2), 0.0))
+        s = mx.where(mx.array(allowed), s, -mx.inf)
+        outs.append(mx.softmax(s, axis=-1) @ v[:, 0])
+    ref = mx.stack(outs, axis=1)
+    assert mx.allclose(out, ref, atol=1e-5).item()
+
+
+def test_c_global_matches_probe_razor():
+    """Video from the sink to L - recent: the razor token is exactly the global segment."""
+    tpf, nf = 16, 4
+    length = SINK + nf * tpf + W
+    q, k, v = rand_qkv(length=length)
+    layout = FrameLayout(start=SINK, n_frames=nf, side=4)
+    pk, pv, vis, bias = pooled_kv(k, k, v, layout, PooledConfig(1, "post", True, "razor"), 0, None, SINK, W)
+    ref = streaming_attention(q, k, v, 0.35, SINK, W, 8, pk, pv, vis, bias)
+    out = run_local(q, k, v, mx.ones((2, 1)), [Policy("C", W, "global")], video_frame_spans(SINK, nf, tpf))
+    assert mx.allclose(out, ref, atol=1e-5).item()
+
+
+def test_c_frame_matches_probe_p1():
+    q, k, v = rand_qkv()
+    layout = FrameLayout(start=START, n_frames=F, side=4)
+    pk, pv, vis, bias = pooled_kv(k, k, v, layout, PooledConfig(1, "post", True, "frames"), 0, None, SINK, W)
+    ref = streaming_attention(q, k, v, 0.35, SINK, W, 8, pk, pv, vis, bias)
+    out = run_local(q, k, v, mx.ones((2, 1)), [Policy("C", W, "frame")])
+    assert mx.allclose(out, ref, atol=1e-5).item()
+
+
+def test_s_matches_streaming_attention():
+    q, k, v = rand_qkv()
+    ref = streaming_attention(q, k, v, 0.35, SINK, W, 8)
+    out = run_local(q, k, v, mx.ones((2, 1)), [Policy("S", W)], spans=[])
+    assert mx.allclose(out, ref, atol=1e-5).item()
+
+
+def make_attn(heads=6, kv_heads=3, head_dim=8, seed=0):
+    mx.random.seed(seed)
+    attn = Attention(config(heads, kv_heads, head_dim))
+    for proj in (attn.q_proj, attn.k_proj, attn.v_proj):
+        proj.bias = mx.random.normal(proj.bias.shape)
+    mx.eval(attn.parameters())
+    return attn
+
+
+def attn_reference(attn, x, weights, policies, spans):
+    B, Lx, _ = x.shape
+    q = attn.rope(attn.q_proj(x).reshape(B, Lx, attn.n_heads, -1).transpose(0, 2, 1, 3))
+    k = attn.rope(attn.k_proj(x).reshape(B, Lx, attn.n_kv_heads, -1).transpose(0, 2, 1, 3))
+    v = attn.v_proj(x).reshape(B, Lx, attn.n_kv_heads, -1).transpose(0, 2, 1, 3)
+    G = attn.n_heads // attn.n_kv_heads
+    wq = mx.repeat(weights, G, axis=0)
+    out = sum(
+        wq[:, i].reshape(1, -1, 1, 1) * dense_policy(q, k, v, attn.scale, SINK, p, spans)
+        for i, p in enumerate(policies)
+    )
+    return attn.o_proj(out.transpose(0, 2, 1, 3).reshape(B, Lx, -1))
+
+
+def test_module_soft_and_hard_match_dense():
+    attn = make_attn()
+    x = mx.random.normal((1, L, attn.n_heads * 8), key=mx.random.key(3))
+    pols = parse_policies("R,S10,C10:global,C10:frame")
+    comp = build_comp_spec(SPANS, L, pols, SINK)
+    spec = GateSpec(pols)
+    params = spec.init(1, 3, mx.array([[0.9, 0.2, 0.5]]))
+    params = {k: v + mx.random.normal(v.shape, key=mx.random.key(4)) for k, v in params.items()}
+    w = spec.weights(params, 0.7)[0]
+    out = multipolicy_attention(attn, x, w, pols, comp, SINK, block_size=16)
+    assert mx.allclose(out, attn_reference(attn, x, w, pols, SPANS), atol=1e-4).item()
+    # hard: head 0 R, head 1 C(frame), head 2 S
+    hw = assignment_weights([["R", "C10:frame", "S10"]], pols)[0]
+    out = multipolicy_attention(attn, x, hw, pols, comp, SINK, hard=True, block_size=16)
+    soft = multipolicy_attention(attn, x, hw, pols, comp, SINK, hard=False, block_size=16)
+    ref = attn_reference(attn, x, hw, pols, SPANS)
+    assert mx.allclose(out, ref, atol=1e-4).item()
+    assert mx.allclose(soft, ref, atol=1e-4).item()
+
+
+def test_gradients_reach_every_gate_logit():
+    attn = make_attn()
+    x = mx.random.normal((1, L, attn.n_heads * 8), key=mx.random.key(5))
+    pols = parse_policies("R,S10,C10:global,C10:4frames,C10:frame")
+    comp = build_comp_spec(SPANS, L, pols, SINK)
+    spec = GateSpec(pols)
+    params = spec.init(1, 3, mx.array([[0.9, 0.2, 0.5]]))
+    target = mx.random.normal((1, L, attn.n_heads * 8), key=mx.random.key(6))
+    costs = policy_costs(pols)
+
+    def loss(params):
+        w = spec.weights(params, 0.5)
+        out = multipolicy_attention(attn, x, w[0], pols, comp, SINK, block_size=16)
+        return ((out - target) ** 2).mean() + 0.1 * expected_memory(w, costs)
+
+    grads = mx.grad(loss)(params)
+    assert set(grads) == {"type", "C"}
+    for name, g in grads.items():
+        assert mx.all(mx.isfinite(g)).item(), name
+        assert (mx.abs(g) > 0).all().item(), name
+
+
+def test_gate_spec_init_and_weights():
+    pols = parse_policies("R,S256,C256:global,C256:4frames,C256:frame")
+    spec = GateSpec(pols)
+    assert spec.types == ["R", "S", "C"] and spec.param_types == ["C"]
+    g = mx.array([[0.01, 0.5, 0.99]])
+    params = spec.init(1, 3, g)
+    p_type, p_param = spec.probs(params, 1.0)
+    assert np.allclose(np.array(p_type[0]), [[0.05, 0.475, 0.475], [0.5, 0.25, 0.25], [0.95, 0.025, 0.025]], atol=1e-6)
+    assert np.allclose(np.array(p_param["C"]), 1 / 3)
+    w = spec.weights(params, 1.0)
+    assert np.allclose(np.array(w.sum(-1)), 1.0, atol=1e-6)
+    assert np.allclose(np.array(w[0, 1]), [0.5, 0.25, 0.25 / 3, 0.25 / 3, 0.25 / 3], atol=1e-6)
+    duo = GateSpec(parse_policies("R,S256"))
+    assert duo.param_types == [] and set(duo.init(1, 3, g)) == {"type"}
+
+
+def test_hard_assignment_budget_and_ranking():
+    pols = parse_policies("R,S256,C256:global,C256:4frames,C256:frame")
+    spec = GateSpec(pols)
+    rng = np.random.default_rng(0)
+    p_type = rng.dirichlet(np.ones(3), size=(4, 5))
+    p_c = rng.dirichlet(np.ones(3), size=(4, 5))
+    for budget in (0.25, 0.5):
+        names, frac = hard_assignment(spec, p_type, {"C": p_c}, budget)
+        assert frac <= budget
+        is_r = np.array([[n == "R" for n in row] for row in names])
+        n_r = is_r.sum()
+        assert n_r == int((budget * 20 - 20 * 0.03) // (1 - 0.025)) or abs(n_r - budget * 20) <= 1
+        # R heads are exactly the top-n_r by p_R
+        top = np.argsort(-p_type[..., 0].reshape(-1), kind="stable")[:n_r]
+        assert set(np.flatnonzero(is_r.reshape(-1))) == set(top)
+        for l in range(4):
+            for h in range(5):
+                if not is_r[l, h]:
+                    t = "S" if p_type[l, h, 1] >= p_type[l, h, 2] else "C"
+                    if t == "S":
+                        assert names[l][h] == "S256"
+                    else:
+                        assert names[l][h] == ["C256:global", "C256:4frames", "C256:frame"][p_c[l, h].argmax()]
+    # restricted: no C -> every non-R head is S
+    names, _ = hard_assignment(spec, p_type, {"C": p_c}, 0.25, allowed=["R", "S256"])
+    assert {n for row in names for n in row} <= {"R", "S256"}
+    names, _ = hard_assignment(spec, p_type, {"C": p_c}, 0.25, allowed=["R", "S256", "C256:frame"])
+    assert {n for row in names for n in row} <= {"R", "S256", "C256:frame"}
+
+
+def test_groupings_and_costs():
+    assert group_frames("4frames", 6) == [[0, 1, 2, 3], [4, 5]]
+    assert group_frames("strided16", 34)[1] == [1, 17, 33]
+    assert len(group_frames("strided16", 64)) == 16
+    assert all(len(g) == 4 for g in group_frames("strided16", 64))
+    assert text_frame_spans(64 + 196 * 2 + 100) == [(64, 260), (260, 456)]
+    pols = parse_policies("R,S256,C256:global,C256:4frames,C256:frame,C256:strided16")
+    toks = [p.kv_tokens(64, 12620) for p in pols]
+    assert toks == [12620, 320, 321, 336, 384, 336]

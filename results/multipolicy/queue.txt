@@ -1,0 +1,33 @@
+# Multi-policy queue (read top to bottom by scripts/multipolicy_runner.py; edit freely).
+# Exp1 = R / S256 / C256:frame (type gate only). duo = R / S256.
+train exp1_3types exp1 --steps 100 --frames 16 --reg-weight 0.5 --lr 0.1
+train duo_retrain duo --steps 100 --frames 16 --reg-weight 0.5 --lr 0.1
+assign exp1_3types 0.25
+assign duo_retrain 0.25
+assign exp1_3types 0.5
+assign duo_retrain 0.5
+swap exp1_3types/assign_B0.25.json global
+swap exp1_3types/assign_B0.25.json 4frames
+vnbench mp_exp1_3types_B0.25 exp1_3types/assign_B0.25.json
+vnbench mp_duo_retrain_B0.25 duo_retrain/assign_B0.25.json
+vnbench mp_exp1_3types_B0.25_swapCglobal exp1_3types/assign_B0.25_swapCglobal.json
+niah mp_exp1_3types_B0.25 exp1_3types/assign_B0.25.json
+niah mp_duo_retrain_B0.25 duo_retrain/assign_B0.25.json
+vnbench mp_exp1_3types_B0.5 exp1_3types/assign_B0.5.json
+vnbench mp_duo_retrain_B0.5 duo_retrain/assign_B0.5.json
+profile
+analysis exp1_3types/assign_B0.25.json
+assign exp1_3types 0.25 --frames 32
+assign duo_retrain 0.25 --frames 32
+nextqa mp_exp1_3types_B0.25 exp1_3types/assign_B0.25_f32.json
+nextqa mp_duo_retrain_B0.25 duo_retrain/assign_B0.25_f32.json
+efficiency full
+efficiency duo_B0.25 --duo-assignment duo_retrain/assign_B0.25.json
+nextqa 7b_full none
+vnbench mp_exp1_3types_B0.25_swapC4frames exp1_3types/assign_B0.25_swapC4frames.json
+assign exp1_3types 0.25 --frames 16
+assign duo_retrain 0.25 --frames 16
+vnbench mp_exp1_3types_B0.25 exp1_3types/assign_B0.25_f16.json --frames 16
+vnbench mp_duo_retrain_B0.25 duo_retrain/assign_B0.25_f16.json --frames 16
+vnbench mp_exp1_3types_B0.25 exp1_3types/assign_B0.25_f32.json --frames 32
+vnbench mp_duo_retrain_B0.25 duo_retrain/assign_B0.25_f32.json --frames 32

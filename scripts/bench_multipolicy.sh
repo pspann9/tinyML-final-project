@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pre-launch checks, sequential, each after the GPU is free:
 #  1. 0.5B smoke: 10 exp1 training steps + 2 exp2 steps, hard assignment at
-#     B=0.25, 5-question VNBench eval (16 frames) with --assignment
+#     B=0.25, 5-question VNBench eval (16 frames) and 1 NIAH sample with --assignment
 #  2. 7B benchmark: 5 steps (longest video prompts / 4096-token text,
 #     alternating) at 16 frames for exp1 (3 branches) and exp2 (10 branches).
 #     s/step = mean of steps 1-4 (step 0 is warmup); peak from the log.
@@ -31,7 +31,12 @@ if [ "${SKIP_SMOKE:-0}" != 1 ]; then
   wait_gpu; say "0.5B smoke: 5-question eval"
   nice -n 10 $PY -u -m videoqa.inference --dataset vnbench --model $M05 --name mp_smoke05b_B0.25 --frames 16 \
     --assignment $B/smoke05b_exp1/assign_B0.25.json --subset 60 --limit 5 > $B/smoke05b_eval.log 2>&1 || { say "FAILED smoke eval"; exit 1; }
-  say "0.5B smoke OK: $(tail -2 $B/smoke05b_eval.log | head -1)"
+  say "0.5B smoke eval OK: $(tail -2 $B/smoke05b_eval.log | head -1)"
+  rm -f results/niah/mp_smoke05b_B0.25.jsonl
+  wait_gpu; say "0.5B smoke: 1 NIAH sample with --assignment"
+  nice -n 10 $PY -u -m textqa.inference --model $M05 --name mp_smoke05b_B0.25 --tasks niah_single_1 --lengths 4096 --samples 1 \
+    --assignment $B/smoke05b_exp1/assign_B0.25.json > $B/smoke05b_niah.log 2>&1 || { say "FAILED smoke niah"; exit 1; }
+  say "0.5B smoke OK: $(grep -E '^\[' $B/smoke05b_niah.log | tail -1)"
 fi
 
 for pol in ${BENCH_POLICIES:-exp1 exp2}; do

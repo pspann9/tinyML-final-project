@@ -1,0 +1,286 @@
+"""Sequential job runner for the multi-policy experiments, driven by an
+editable queue file (results/multipolicy/queue.txt by default).
+
+Each time it is ready for a job, the runner re-reads the queue file and takes
+the FIRST non-empty, non-comment line, so you can insert, reorder or delete
+lines at any time (the running job is not affected). A finished job's line is
+removed from queue.txt and appended to queue_done.txt; a job that fails 3
+times goes to queue_failed.txt. Every job resumes when restarted (training
+from its checkpoint, evals from their jsonl), so killing a job's python
+process and re-queueing its line loses at most a few steps / one question.
+
+Pause: `touch results/multipolicy/PAUSE` -> no new job starts (the current
+one finishes); `rm` it to continue. To stop the current job too, kill its
+python process (pgrep -f train_gates_multipolicy / videoqa.inference): the
+runner sees a failure, and if PAUSE exists it does not count the try.
+
+Job lines (`#` starts a comment):
+  train NAME POLICIES [extra train args]   e.g. train exp1_3types exp1 --steps 100 --frames 16
+  assign RUN BUDGET [--allowed ...]        hard assignment -> RUN/assign_B<B>.json
+  swap ASSIGN_JSON GROUPING                every C head -> GROUPING (no retraining)
+  vnbench TAG ASSIGN_JSON|none [args]      60-question subset, 64 frames (or --frames N)
+  niah TAG ASSIGN_JSON|none [args]         textqa NIAH 4k/8k/16k, 10 samples per (task, length)
+  nextqa TAG ASSIGN_JSON|none [args]       100-question fixed subset, 32 frames
+  profile                                  7B full-attention attention profile, 20 questions
+  efficiency NAME [--duo-assignment J]     measured latency / peak memory (full or R/S only)
+  analysis ASSIGN_JSON                     head analysis figure/table (system python3)
+  sh COMMAND...                            any shell command (run from the worktree)
+Relative paths are under results/multipolicy/.
+
+  nohup python scripts/multipolicy_runner.py >> results/multipolicy/runner.log 2>&1 &
+"""
+
+import datetime as dt
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+P = Path("/Users/parker/tinyML-final-project-multipolicy")
+PY = "/Users/parker/tinyML-final-project/mlx_vlm/.venv/bin/python"
+MODEL = str(Path.home() / "models/llava-onevision-qwen2-7b-ov-4bit")
+INIT = str(P / "mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/7b_vnbench_f32_lam0.5/gates.npy")
+OUT = P / "results/multipolicy"
+QUEUE = Path(os.environ.get("MP_QUEUE", OUT / "queue.txt"))
+PAUSE = OUT / "PAUSE"
+# For ETAs only: seconds per training step / question.
+SPS = float(os.environ.get("SPS", 60))
+SPQ = {"vnbench": float(os.environ.get("EVAL_SPQ", 75)), "niah": 55.0, "nextqa": 35.0}
+COUNT = {"vnbench": 60, "niah": 90, "nextqa": 100}
+BUSY = re.compile(
+    r"^/[^ ]*Python[^ ]* .*(-m (videoqa\.inference|videoqa\.pooled_probe|textqa\.inference|videoqa\.train_gates|"
+    r"mlx_vlm\.models\.qwen2\.duoattention\.train|mlx_vlm\.convert)|probe_train_memory)"
+)
+ENV = dict(os.environ, PYTHONPATH=str(P / "mlx_vlm"), HF_HUB_OFFLINE="1")
+
+
+def say(msg):
+    print(f"[{dt.datetime.now():%m-%d %H:%M:%S}] {msg}", flush=True)
+
+
+def busy():
+    ps = subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout
+    return any(BUSY.search(l) for l in ps.splitlines())
+
+
+def free_pct():
+    out = subprocess.run(["memory_pressure"], capture_output=True, text=True).stdout.strip().splitlines()
+    m = re.search(r"(\d+)%", out[-1]) if out else None
+    return int(m.group(1)) if m else 100
+
+
+def wait_gpu():
+    n = 0
+    while busy() or free_pct() < 20 or PAUSE.exists():
+        if n % 30 == 0:
+            say(f"  waiting (busy={busy()} free={free_pct()}% pause={PAUSE.exists()})")
+        n += 1
+        time.sleep(60)
+
+
+def jobs():
+    if not QUEUE.exists():
+        return []
+    return [l.strip() for l in QUEUE.read_text().splitlines() if l.strip() and not l.strip().startswith("#")]
+
+
+def remove_line(line, dest):
+    lines = QUEUE.read_text().splitlines()
+    for i, l in enumerate(lines):
+        if l.strip() == line:
+            del lines[i]
+            break
+    tmp = QUEUE.with_name(".tmp_" + QUEUE.name)
+    tmp.write_text("\n".join(lines) + "\n")
+    os.replace(tmp, QUEUE)
+    with open(OUT / dest, "a") as f:
+        f.write(f"{line}  # {dt.datetime.now():%m-%d %H:%M}\n")
+
+
+def path(p):
+    return p if p == "none" or p.startswith("/") else str(OUT / p)
+
+
+def rows(f):
+    try:
+        return sum(1 for l in open(f) if l.strip())
+    except FileNotFoundError:
+        return 0
+
+
+def estimate(line):
+    """Expected seconds for a job line (for ETAs)."""
+    w = shlex.split(line)
+    kind = w[0]
+    if kind == "train":
+        steps = int(w[w.index("--steps") + 1]) if "--steps" in w else 100
+        done = 0
+        log = OUT / w[1] / "log.txt"
+        if log.exists() and (OUT / w[1] / "checkpoint.safetensors").exists():
+            done = len([l for l in open(log) if re.match(r"step \d+: (video|text)", l)])
+        if (OUT / w[1] / "probs.json").exists():
+            return 0
+        return (steps - done) * SPS + 180
+    if kind in SPQ:
+        have = rows(result_file(kind, w[1], line))
+        return max(0, COUNT[kind] - have) * SPQ[kind] + 150
+    if kind == "profile":
+        return 20 * 90 + 150
+    if kind == "efficiency":
+        return 6 * 70 + 120
+    return 15
+
+
+def frames_of(line, default):
+    w = shlex.split(line)
+    return int(w[w.index("--frames") + 1]) if "--frames" in w else default
+
+
+def result_file(kind, tag, line=""):
+    if kind == "vnbench":
+        return P / f"results/vnbench/{tag}_f{frames_of(line, 64)}.jsonl"
+    if kind == "nextqa":
+        return P / f"results/nextqa/{tag}_f32.jsonl"
+    return P / f"results/niah/{tag}.jsonl"
+
+
+def plan():
+    t = time.time()
+    say("plan (if the GPU were free now):")
+    for line in jobs():
+        t += estimate(line)
+        print(f"    {dt.datetime.fromtimestamp(t):%a %H:%M}  {line}", flush=True)
+
+
+def run(cmd, log):
+    say(f"  $ {' '.join(cmd)}  >> {log}")
+    with open(log, "a") as f:
+        return subprocess.run(["nice", "-n", "10"] + cmd, cwd=P, env=ENV, stdout=f, stderr=subprocess.STDOUT).returncode
+
+
+def do(line):
+    w = shlex.split(line)
+    kind, a = w[0], w[1:]
+    if kind == "train":
+        name, pol, extra = a[0], a[1], a[2:]
+        d = OUT / name
+        if (d / "probs.json").exists():
+            return True
+        cmd = [PY, "-u", "-m", "videoqa.train_gates_multipolicy", "--policies", pol, "--run-name", name,
+               "--model", MODEL, "--init-gates", INIT] + extra  # fmt: skip
+        if (d / "checkpoint.safetensors").exists():
+            cmd.append("--resume")
+        wait_gpu()
+        run(cmd, OUT / f"{name}_stdout.log")
+        ok = (d / "probs.json").exists()
+        if ok:
+            say(f"  {name}: {open(d / 'log.txt').read().splitlines()[-1][:400]}")
+        return ok
+    if kind == "assign":
+        run_dir, budget, extra = path(a[0]), a[1], a[2:]
+        return run([PY, "-m", "videoqa.assign_multipolicy", run_dir, "--budget", budget] + extra, OUT / "assign.log") == 0
+    if kind == "swap":
+        return run([PY, "-m", "videoqa.assign_multipolicy", path(a[0]), "--swap-c", a[1]], OUT / "assign.log") == 0
+    if kind in ("vnbench", "nextqa", "niah"):
+        tag, aj, extra = a[0], path(a[1]), a[2:]
+        res = result_file(kind, tag, line)
+        if rows(res) >= COUNT[kind]:
+            return True
+        if aj != "none" and not Path(aj).exists():
+            say(f"  missing assignment {aj}")
+            return False
+        am = [] if aj == "none" else ["--assignment", aj]
+        if kind == "niah":
+            cmd = [PY, "-u", "-m", "textqa.inference", "--model", MODEL, "--name", tag, "--samples", "10"] + am + extra
+        else:
+            sub = ["--subset", "60"] if kind == "vnbench" else ["--limit", "100"]
+            cmd = [PY, "-u", "-m", "videoqa.inference", "--dataset", kind, "--model", MODEL, "--name", tag] + sub + am + extra
+        wait_gpu()
+        say(f"  {tag}: {rows(res)}/{COUNT[kind]} done, ETA {dt.datetime.now() + dt.timedelta(seconds=estimate(line)):%a %H:%M}")
+        run(cmd, OUT / f"eval_{tag}.log")
+        n = rows(res)
+        if n:
+            r = [json.loads(l) for l in open(res)]
+            key = "score" if kind == "niah" else None
+            acc = sum((x["score"] if key else x["pred"] == x["gt"]) for x in r) / len(r)
+            say(f"  {tag}: acc {acc:.3f} on {n}")
+        return n >= COUNT[kind]
+    if kind == "profile":
+        f = OUT / "profile_7b.jsonl"
+        wait_gpu()
+        run([PY, "-u", "-m", "videoqa.pooled_probe.profile_attention", "--model", MODEL, "--gates", INIT,
+             "--sparsity", "0.75", "--out", str(f)], OUT / "profile_7b.log")  # fmt: skip
+        try:
+            return len({json.loads(l)["id"] for l in open(f)}) >= 20
+        except FileNotFoundError:
+            return False
+    if kind == "analysis":
+        return run(["python3", "videoqa/multipolicy_heads.py", str(OUT / "profile_7b.jsonl"), path(a[0]),
+                    "--out", str(OUT / "head_analysis")], OUT / "head_analysis.log") == 0  # fmt: skip
+    if kind == "efficiency":
+        name, extra = a[0], a[1:]
+        if "--duo-assignment" in extra:
+            i = extra.index("--duo-assignment") + 1
+            extra[i] = path(extra[i])
+        f = OUT / "efficiency.jsonl"
+        if f.exists() and any(json.loads(l)["config"] == name for l in open(f)):
+            return True
+        wait_gpu()
+        return run([PY, "-u", "-m", "videoqa.inference_efficiency", "--model", MODEL, "--name", name] + extra,
+                   OUT / "efficiency.log") == 0  # fmt: skip
+    if kind == "sh":
+        return subprocess.run(" ".join(a), shell=True, cwd=P, env=ENV).returncode == 0
+    say(f"  unknown job kind {kind!r}")
+    return False
+
+
+def main():
+    lock = OUT / ".runner.pid"
+    if lock.exists():
+        try:
+            os.kill(int(lock.read_text()), 0)
+            say(f"runner already running (pid {lock.read_text()})")
+            return
+        except (ProcessLookupError, ValueError):
+            pass
+    lock.write_text(str(os.getpid()))
+    tries = {}
+    try:
+        plan()
+        while True:
+            q = jobs()
+            if not q:
+                say("QUEUE EMPTY")
+                return
+            if PAUSE.exists():
+                wait_gpu()
+                continue
+            line = q[0]
+            say(f"START {line} (ETA {dt.datetime.now() + dt.timedelta(seconds=estimate(line)):%a %H:%M})")
+            ok = do(line)
+            if ok:
+                say(f"DONE {line}")
+                remove_line(line, "queue_done.txt")
+                plan()
+            elif PAUSE.exists():
+                say(f"STOPPED {line} (paused; stays in the queue)")
+            else:
+                tries[line] = tries.get(line, 0) + 1
+                say(f"FAILED {line} (try {tries[line]}/3)")
+                if tries[line] >= 3:
+                    remove_line(line, "queue_failed.txt")
+                else:
+                    time.sleep(60)
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "plan":
+        plan()
+    else:
+        main()

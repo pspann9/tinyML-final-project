@@ -52,27 +52,33 @@ def swap_c(assign_path, grouping, out=None):
     res = dict(src)
     counts, type_counts = summarize(names)
     res.update(policies=[p.name for p in new], assignment=names, counts=counts, type_counts=type_counts,
-               kv_fraction=kv_fraction(names, new), swapped_from=str(assign_path), swap_c=grouping)
+               kv_fraction=kv_fraction(names, new, src.get("eval_frames", EVAL_FRAMES), src.get("eval_tokens", EVAL_TOKENS)), swapped_from=str(assign_path), swap_c=grouping)
     out = Path(out) if out else Path(assign_path).with_name(Path(assign_path).stem + f"_swapC{grouping}.json")
     out.write_text(json.dumps(res))
     print(f"{out}: kv fraction {res['kv_fraction']:.4f} counts {counts} types {type_counts}")
     return out
 
 
-def make_assignment(run_dir, budget, allowed=None, tag=None, out=None):
+def eval_tokens(frames):
+    """Prompt length at `frames` frames: frames x 196 + newline + ~75 text tokens."""
+    return EVAL_TOKENS - EVAL_FRAMES * 196 + frames * 196
+
+
+def make_assignment(run_dir, budget, allowed=None, tag=None, out=None, frames=EVAL_FRAMES):
     run_dir = Path(run_dir)
+    total = eval_tokens(frames)
     probs = json.loads((run_dir / "probs.json").read_text())
     policies = parse_policies(probs["policies"])
     spec = GateSpec(policies)
     allowed_list = allowed.split(",") if isinstance(allowed, str) else allowed
-    names, frac = hard_assignment(spec, probs["p_type"], probs["p_param"], budget, allowed_list)
+    names, frac = hard_assignment(spec, probs["p_type"], probs["p_param"], budget, allowed_list, frames, total)
     counts, type_counts = summarize(names)
     result = {
         "run": str(run_dir),
         "budget": budget,
         "kv_fraction": frac,
-        "eval_frames": EVAL_FRAMES,
-        "eval_tokens": EVAL_TOKENS,
+        "eval_frames": frames,
+        "eval_tokens": total,
         "policies": [p.name for p in policies],
         "allowed": allowed_list,
         "counts": counts,
@@ -84,7 +90,7 @@ def make_assignment(run_dir, budget, allowed=None, tag=None, out=None):
         "p_type": probs["p_type"],
         "p_param": probs["p_param"],
     }
-    name = f"assign_B{budget:g}" + (f"_{tag}" if tag else "") + ".json"
+    name = f"assign_B{budget:g}" + (f"_f{frames}" if frames != EVAL_FRAMES else "") + (f"_{tag}" if tag else "") + ".json"
     out = Path(out) if out else run_dir / name
     out.write_text(json.dumps(result))
     print(f"{out}: kv fraction {frac:.4f} counts {counts} types {type_counts}")
@@ -99,10 +105,11 @@ if __name__ == "__main__":
     p.add_argument("--allowed", default=None, help="comma-separated policy subset (ablations)")
     p.add_argument("--tag", default=None, help="suffix for the output name")
     p.add_argument("--out", default=None)
+    p.add_argument("--frames", type=int, default=EVAL_FRAMES, help="frame count whose token costs define the budget")
     a = p.parse_args()
     if a.swap_c:
         swap_c(a.run_dir, a.swap_c, a.out)
         raise SystemExit
     if a.budget is None:
         p.error("--budget is required")
-    make_assignment(a.run_dir, a.budget, a.allowed, a.tag, a.out)
+    make_assignment(a.run_dir, a.budget, a.allowed, a.tag, a.out, a.frames)

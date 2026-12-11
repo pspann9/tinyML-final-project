@@ -68,6 +68,11 @@ def swap_c(assign_path, grouping, out=None):
     rename = {o.name: n.name for o, n in zip(old, [Policy("C", p.window, grouping) if p.kind == "C" else p for p in old])}
     names = [[rename[n] for n in row] for row in src["assignment"]]
     res = dict(src)
+    # The gate weights refer to the source policy list; drop them so nothing
+    # indexes them with the new (deduplicated) list. p_type / margins stay
+    # valid (same types).
+    res.pop("log_w_tau1", None)
+    res.pop("p_param", None)
     counts, type_counts = summarize(names)
     res.update(policies=[p.name for p in new], assignment=names, counts=counts, type_counts=type_counts,
                kv_fraction=kv_fraction(names, new, src.get("eval_frames", EVAL_FRAMES), src.get("eval_tokens", EVAL_TOKENS)), swapped_from=str(assign_path), swap_c=grouping)

@@ -120,6 +120,8 @@ def main():
     for f in sorted(R.glob("vnbench/mp_*_f*.jsonl")) + sorted(R.glob("vnbench/init_meangates_*_f*.jsonl")):
         m = re.match(r"(.+)_f(\d+)\.jsonl", f.name)
         name, frames = m.group(1), int(m.group(2))
+        if "_all150" in name or name.endswith("_ord"):  # other question sets: own tables
+            continue
         rows = {r["id"]: r for r in load(f) if r["id"] in ids60}
         if not rows or method_of(name) is None:
             continue
@@ -289,6 +291,20 @@ def main():
             nonr = np.array([[n[0] != "R" for n in row] for row in names])
             mm = m[nonr]
             out += [f"non-R heads: margin p(C)-p(S) > 0.5: {(mm > 0.5).sum()}, < -0.5: {(mm < -0.5).sum()}, indifferent (|margin| < 0.1): {(abs(mm) < 0.1).sum()} of {len(mm)}", ""]
+
+    # ---------------- VNBench, all 150 retrieval questions (optional headline reruns)
+    all150 = sorted(R.glob("vnbench/*_all150_f64.jsonl"))
+    if all150 and full_rows:
+        fa = by_id(full_rows)
+        out += ["## VNBench, all 150 retrieval questions (64 frames)", "",
+                "| config | n | acc | vs full (b/c, p) | KV frac |", "|---|---|---|---|---|",
+                f"| full (7B) | {len(fa)} | {acc(fa):.3f} | | 1.000 |"]  # fmt: skip
+        for f in all150:
+            rows = load(f)
+            c = by_id(rows)
+            out.append(f"| {f.stem} | {len(rows)} | {acc(c):.3f} | " + "{1}/{2}, p={3:.3g}".format(*mcnemar(c, fa))
+                       + f" | {np.mean([r.get('kv_fraction', 1.0) for r in rows]):.3f} |")  # fmt: skip
+        out.append("")
 
     # ---------------- VNBench ordering subset (10 per ord task)
     ord_full = by_id(load(R / "vnbench/7b_full_ord_f64.jsonl"))

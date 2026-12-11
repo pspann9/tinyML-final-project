@@ -484,3 +484,41 @@ def test_no_nan_when_a_summary_dominates_the_row_max():
     ck, cv = compensation_kv(k, v, comp)
     out = mixed_local_attention(q, k, v, 0.35, SINK, [W, W], mx.full((2, 2), 0.5), ck, cv, comp, 8)
     assert mx.all(mx.isfinite(out)).item()
+
+
+@pytest.mark.parametrize("order", ORDERINGS)
+def test_bounded_cache_matches_mask_simulation(order):
+    """Real bounded cache (sinks + last W, summaries appended once) gives the
+    same hidden states as the mask-simulation path, for prefill + decode."""
+    from mlx_vlm.models.qwen2.duoattention.multipolicy import bounded_cache_nbytes
+    from mlx_vlm.models.qwen2.language import LanguageModel
+
+    mx.random.seed(2)
+    lm = LanguageModel(config(6, 3, 8, layers=2))
+    mx.eval(lm.parameters())
+    ids = mx.random.randint(0, 100, (1, L))
+    pols = parse_policies(order)
+    names = [p.name for p in pols]
+    pick = lambda i: names[i % len(names)]
+    w = assignment_weights([[pick(0), pick(1), pick(2)], [pick(1), pick(2), pick(0)]], pols)
+    P = L - 4
+    comp = build_comp_spec(SPANS, P, pols, SINK)
+    runs = {}
+    for bounded in (False, True):
+        cache = [{"bounded": True} if bounded else {} for _ in lm.layers]
+        outs = [multipolicy_forward_(lm, ids[:, :P], w, pols, comp, hard=True, checkpoint=False, cache=cache)]
+        for t in range(P, L):
+            outs.append(multipolicy_forward_(lm, ids[:, t : t + 1], w, pols, comp, hard=True, checkpoint=False, cache=cache))
+        runs[bounded] = (mx.concatenate(outs, axis=1), cache)
+    assert mx.allclose(runs[True][0], runs[False][0], atol=1e-4).item()
+    # memory: per KV head, R keeps everything, S/C keep sink + W - 1 (+ summaries)
+    by = {p.name: p for p in pols}
+    expect = 0
+    for row in [[pick(0), pick(1), pick(2)], [pick(1), pick(2), pick(0)]]:
+        for n in row:
+            p = by[n]
+            if p.kind == "R":
+                expect += L
+            else:
+                expect += SINK + p.window - 1 + (F if p.kind == "C" else 0)
+    assert bounded_cache_nbytes(runs[True][1]) == expect * 2 * 8 * 4  # K+V, head_dim 8, float32

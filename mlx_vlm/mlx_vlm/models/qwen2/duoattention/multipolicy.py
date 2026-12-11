@@ -405,9 +405,14 @@ def multipolicy_attention(
     G = attn.n_heads // attn.n_kv_heads
     Hkv = attn.n_kv_heads
     if offset:
-        out = _decode_attention(attn, queries, keys, values, weights, policies, comp, sink, cache)
+        if cache.get("bounded"):
+            out = _bounded_decode(attn, queries, keys, values, cache)
+        else:
+            out = _decode_attention(attn, queries, keys, values, weights, policies, comp, sink, cache)
         return attn.o_proj(out.transpose(0, 2, 1, 3).reshape(B, L, -1))
-    if cache is not None:
+    if cache is not None and cache.get("bounded"):
+        _build_bounded_cache(cache, keys, values, weights, policies, comp, sink, L)
+    elif cache is not None:
         cache["k"], cache["v"], cache["offset"] = keys, values, L
         if comp is not None and comp.n_extra:
             cache["ck"], cache["cv"] = compensation_kv(keys, values, comp)
@@ -455,6 +460,86 @@ def multipolicy_attention(
             output = lo if output is None else output + lo
     output = output.transpose(0, 2, 1, 3).reshape(B, L, -1)
     return attn.o_proj(output)
+
+
+def _build_bounded_cache(cache, keys, values, weights, policies, comp, sink, L):
+    """A real per-policy cache after prefill (needs one-hot weights): R heads
+    keep every token; S/C heads keep the sinks and their last W - 1 tokens
+    (the next query completes the window); C heads also keep their F
+    segment summaries (key, value, ln n bias), appended once and frozen."""
+    choice = np.array(mx.argmax(weights, axis=-1).tolist()).reshape(-1)
+    local_rows = [i for i, p in enumerate(policies) if p.kind != "R"]
+    groups = []
+    for i, p in enumerate(policies):
+        heads = [h for h in range(len(choice)) if choice[h] == i]
+        if not heads:
+            continue
+        k, v = _take_heads(keys, heads, 1), _take_heads(values, heads, 1)
+        g = {"policy": p, "heads": heads}
+        if p.kind == "R":
+            g["k"], g["v"] = k, v
+        else:
+            sk = min(sink, L)
+            lo = max(sk, L - (p.window - 1))
+            g["sink_k"], g["sink_v"] = k[..., :sk, :], v[..., :sk, :]
+            g["k"], g["v"] = k[..., lo:, :], v[..., lo:, :]
+            if p.kind == "C" and comp is not None and comp.n_extra:
+                sel = [e for e in range(comp.n_extra) if comp.member[local_rows.index(i), e].item() > 0]
+                sel = [e for e in sel if comp.visible_from[e].item() <= L]
+                if sel:
+                    ck, cv = compensation_kv(k, v, comp)
+                    idx = mx.array(sel)
+                    g["ck"] = mx.take(ck, idx, axis=2).astype(keys.dtype)
+                    g["cv"] = mx.take(cv, idx, axis=2).astype(values.dtype)
+                    g["cbias"] = mx.take(comp.bias, idx)
+        groups.append(g)
+    cache["groups"], cache["offset"] = groups, L
+    mx.eval([a for g in groups for a in g.values() if isinstance(a, mx.array)])
+
+
+def bounded_cache_nbytes(cache_list) -> int:
+    """Bytes held by bounded multi-policy caches (keys, values, summaries)."""
+    return sum(
+        a.nbytes for c in cache_list for g in c.get("groups", ())
+        for k_, a in g.items() if k_ in ("k", "v", "sink_k", "sink_v", "ck", "cv")
+    )  # fmt: skip
+
+
+def _bounded_decode(attn, queries, keys, values, cache):
+    """One decode step on the bounded per-policy cache (fused SDPA per group)."""
+    B, H, L, D = queries.shape
+    if L != 1:
+        raise NotImplementedError("bounded multi-policy cache decodes one token at a time")
+    Hkv = keys.shape[1]
+    G = H // Hkv
+    parts, order = [], []
+    for g in cache["groups"]:
+        p, heads = g["policy"], g["heads"]
+        q = _take_heads(queries, heads, G)
+        k_new, v_new = _take_heads(keys, heads, 1), _take_heads(values, heads, 1)
+        k = mx.concatenate([g["k"], k_new], axis=2)
+        v = mx.concatenate([g["v"], v_new], axis=2)
+        mask = None
+        if p.kind == "R":
+            g["k"], g["v"] = k, v
+            kk, vv = k, v
+        else:
+            k, v = k[..., -p.window :, :], v[..., -p.window :, :]  # the window incl. this token
+            g["k"], g["v"] = k[..., 1:, :] if p.window > 1 else k[..., :0, :], v[..., 1:, :] if p.window > 1 else v[..., :0, :]
+            kk = mx.concatenate([g["sink_k"], k], axis=2)
+            vv = mx.concatenate([g["sink_v"], v], axis=2)
+            if "ck" in g:
+                n = kk.shape[2]
+                kk = mx.concatenate([kk, g["ck"]], axis=2)
+                vv = mx.concatenate([vv, g["cv"]], axis=2)
+                mask = mx.concatenate([mx.zeros((n,), q.dtype), g["cbias"].astype(q.dtype)])[None]
+        parts.append(mx.fast.scaled_dot_product_attention(q, kk, vv, scale=attn.scale, mask=mask))
+        order += heads
+    cache["offset"] += 1
+    out = parts[0] if len(parts) == 1 else mx.concatenate(parts, axis=1)
+    if order != list(range(Hkv)):
+        out = _take_heads(out, [order.index(h) for h in range(Hkv)], G)
+    return out
 
 
 def _decode_attention(attn, queries, keys, values, weights, policies, comp, sink, cache):

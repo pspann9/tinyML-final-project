@@ -346,7 +346,9 @@ def mixed_local_attention(
         if has_comp:
             e_ext = mx.exp(s_ext - m)
             Z = Z + e_ext @ member.T
-        c = wts / Z  # (B, Hkv, G, Lb, P)
+        # Z >= 1 for the branch holding the row max; clamp so another branch's
+        # Z can't underflow to 0 (inf * 0 = NaN) if a summary dominates.
+        c = wts / mx.maximum(Z, 1e-30)  # (B, Hkv, G, Lb, P)
         out = None
         for W in distinct:
             a = sum(c[..., i : i + 1] for i, w in enumerate(windows) if w == W)

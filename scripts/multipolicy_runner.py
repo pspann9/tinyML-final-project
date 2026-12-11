@@ -49,10 +49,13 @@ from pathlib import Path
 # the checkout this script lives in. PYTHONPATH is set from it.
 P = Path(os.environ.get("RUN_ROOT", Path(__file__).resolve().parents[1])).resolve()
 PY = os.environ.get("PY", "/Users/parker/tinyML-final-project/mlx_vlm/.venv/bin/python")
-MODEL = str(Path.home() / "models/llava-onevision-qwen2-7b-ov-4bit")
+MODEL = os.environ.get("MP_MODEL", str(Path.home() / "models/llava-onevision-qwen2-7b-ov-4bit"))
 # Warm start for every run: element-wise mean of the 7B text gates (runs/7b_lam0.5)
 # and video gates (runs/7b_vnbench_f32_lam0.5); both (28, 4), original head order.
-INIT = str(P / "results/multipolicy/init_gates_mean_text_video.npy")
+INIT = os.environ.get("MP_INIT", str(P / "results/multipolicy/init_gates_mean_text_video.npy"))
+# MP_SMOKE=1 (scripts/smoke_multipolicy.sh only): every job runs on ~2
+# questions / prompts and succeeds on any rows; never set it for real runs.
+SMOKE = os.environ.get("MP_SMOKE") == "1"
 OUT = P / "results/multipolicy"
 QUEUE = Path(os.environ.get("MP_QUEUE", OUT / "queue.txt"))
 PAUSE = OUT / "PAUSE"
@@ -220,6 +223,8 @@ def do(line):
             say(f"  missing assignment {aj}")
             return False
         am = [] if aj == "none" else ["--assignment", aj]
+        if SMOKE:
+            extra = extra + (["--samples", "1", "--lengths", "4096", "--tasks", "niah_single_1"] if kind == "niah" else ["--limit", "2"])
         if kind == "niah":
             cmd = [PY, "-u", "-m", "textqa.inference", "--model", MODEL, "--name", tag, "--samples", "10"] + am + extra
         else:
@@ -238,14 +243,15 @@ def do(line):
             key = "score" if kind == "niah" else None
             acc = sum((x["score"] if key else x["pred"] == x["gt"]) for x in r) / len(r)
             say(f"  {tag}: acc {acc:.3f} on {n}")
-        return n >= COUNT[kind]
+        return n >= (1 if SMOKE else COUNT[kind])
     if kind == "profile":
         f = OUT / "profile_7b.jsonl"
         wait_gpu()
         run([PY, "-u", "-m", "videoqa.pooled_probe.profile_attention", "--model", MODEL, "--gates", INIT,
-             "--sparsity", "0.75", "--out", str(f)], OUT / "profile_7b.log")  # fmt: skip
+             "--sparsity", "0.75", "--out", str(f)] + (["--per-task", "1", "1", "0", "--frames", "16"] if SMOKE else []),
+            OUT / "profile_7b.log")  # fmt: skip
         try:
-            return len({json.loads(l)["id"] for l in open(f)}) >= 20
+            return len({json.loads(l)["id"] for l in open(f)}) >= (1 if SMOKE else 20)
         except FileNotFoundError:
             return False
     if kind == "analysis":
@@ -261,6 +267,8 @@ def do(line):
         if f.exists() and any(json.loads(l)["config"] == name for l in open(f)):
             return True
         wait_gpu()
+        if SMOKE:
+            extra = extra + ["--prompts", "2", "--frames", "16", "--decode-tokens", "4", "--chunks", "0", "1024"]
         return run([PY, "-u", "-m", "videoqa.inference_efficiency", "--model", MODEL, "--name", name] + extra,
                    OUT / "efficiency.log") == 0  # fmt: skip
     if kind == "sh":

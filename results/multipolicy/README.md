@@ -178,6 +178,15 @@ text-length args, the model, and the init file's bytes.
   - full attention (native cache);
   - DuoAttention (`--duo-assignment`, the native DuoKVCache; R/S256 only);
   - any assignment (`--assignment`, the bounded cache; single-pass prefill only).
+- **KV byte convention.** Analytic KV (`kv_tokens`) counts an S/C head as sink + W:
+  the window a decode step attends, including the current token. The bounded cache
+  holds sink + W − 1 between steps. R heads grow with every decoded token, so the
+  efficiency rows report KV after prefill and after decode, each measured and analytic.
+- **Peak memory comparisons.** The bounded cache prefills in a single pass, because the
+  summaries need complete segments. Its peak is therefore comparable only with full /
+  DuoAttention single-pass rows (`prefill = single pass`), not with chunked prefill.
+- **Known simplification.** Tokens decoded at positions below 64 never become sinks.
+  Irrelevant here: every prompt is longer than 64 tokens.
 - **Eval resume safety.** Every result row stores `run_sig`, a hash of the eval
   arguments, the model and the assignment/gates file bytes. Resuming into a file with
   any other signature (or legacy rows without one) is refused. The runner never skips

@@ -365,11 +365,16 @@ def main():
         for r in eff:
             g[(r["config"], r["chunk"])].append(r)
         out += ["## Measured efficiency (7B, 64 frames; warmup prompt excluded)", "",
-                "| config | prefill chunk | prompts | prefill s | decode ms/token | peak GiB | KV MiB (measured) |", "|---|---|---|---|---|---|---|"]  # fmt: skip
+                "| config | prefill | prompts | prefill s | decode ms/token | peak GiB | KV MiB after prefill (measured / analytic) | after decode (measured / analytic) |",
+                "|---|---|---|---|---|---|---|---|"]  # fmt: skip
         for (cfg, ch), rs in sorted(g.items()):
-            m = lambda k: np.mean([r[k] for r in rs])
-            out.append(f"| {cfg} | {ch or 'single pass'} | {len(rs)} | {m('prefill_s'):.1f} | {m('decode_ms_per_token'):.1f} | {m('peak_gib'):.2f} | {m('kv_mib'):.0f} |")
-        out += ["", "C policies have no real cache yet (accuracy runs simulate them with masks); their KV is analytic only.", ""]
+            m = lambda k: np.mean([r.get(k, np.nan) for r in rs])
+            out.append(f"| {cfg} | {rs[0].get('prefill', ch or 'single pass')} | {len(rs)} | {m('prefill_s'):.1f} | {m('decode_ms_per_token'):.1f} | {m('peak_gib'):.2f} "
+                       f"| {m('kv_mib_after_prefill'):.1f} / {m('kv_mib_analytic_after_prefill'):.1f} | {m('kv_mib_after_decode'):.1f} / {m('kv_mib_analytic_after_decode'):.1f} |")  # fmt: skip
+        out += ["", "Peak memory is only comparable between rows with the same prefill mode: the bounded C cache prefills in a single pass "
+                "(segments must be complete), so compare it with full/DuoAttention single-pass rows, not chunked ones. "
+                "Analytic KV counts S/C heads as sink + W (the window one decode step attends); the bounded cache holds sink + W - 1 "
+                "between steps. R heads grow with decoded tokens.", ""]  # fmt: skip
 
     # ---------------- Analytic KV per policy
     out += ["## Analytic KV per head (7B: 28 layers x 4 KV heads, fp16, head_dim 128)", "",

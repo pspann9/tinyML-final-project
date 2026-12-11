@@ -34,7 +34,7 @@ from mlx_vlm.models.qwen2.duoattention.multipolicy import (  # noqa: E402
 from mlx_vlm.models.qwen2.duoattention.prefill import chunked_prefill  # noqa: E402
 
 
-def measure(model, processor, row, frames, chunk, decode_tokens, mp=None):
+def measure(model, processor, row, frames, chunk, decode_tokens, mp=None, analytic=None):
     lm = model.language_model
     f = sample_frames(row["video_path"], frames)
     ids, embeds = encode(model, processor, f, chat_prompt(model, processor, build_question(row)))
@@ -57,16 +57,24 @@ def measure(model, processor, row, frames, chunk, decode_tokens, mp=None):
         hidden = chunked_prefill(lm, ids, cache, input_embeddings=embeds, chunk_size=chunk)
     mx.eval(hidden)
     t_prefill = time.time() - t0
+    kv_prefill = nbytes()
     token = mx.array([[0]])
     t0 = time.time()
     for _ in range(decode_tokens):
         out = step(token) if mp is not None else lm.model(token, cache=cache)
         mx.eval(out)
     t_decode = (time.time() - t0) / decode_tokens
-    return {
-        "tokens": ids.shape[1], "prefill_s": round(t_prefill, 2), "decode_ms_per_token": round(t_decode * 1000, 1),
-        "peak_gib": round(mx.get_peak_memory() / 2**30, 3), "kv_mib": round(nbytes() / 2**20, 1),
+    L = ids.shape[1]
+    out = {
+        "tokens": L, "prefill_s": round(t_prefill, 2), "decode_ms_per_token": round(t_decode * 1000, 1),
+        "peak_gib": round(mx.get_peak_memory() / 2**30, 3),
+        "kv_mib_after_prefill": round(kv_prefill / 2**20, 2),
+        "kv_mib_after_decode": round(nbytes() / 2**20, 2),
     }  # fmt: skip
+    if analytic is not None:  # convention: S/C heads count sink + W (the window a decode step attends)
+        for tag, n in (("after_prefill", L), ("after_decode", L + decode_tokens)):
+            out[f"kv_mib_analytic_{tag}"] = round(analytic(n) / 2**20, 2)
+    return out
 
 
 def main():
@@ -92,17 +100,28 @@ def main():
         heads = [[h for h, n in enumerate(row) if n == "R"] for row in asg]
         set_duo_attention(lm, True, retrieval_heads=heads, sink_size=64, recent_size=256)
     mp = None
+    per_tok = 2 * lm.head_dim * 2  # K + V, fp16, per head per token
+    nl, nkv = len(lm.layers), lm.n_kv_heads
+    names = [["R"] * nkv for _ in range(nl)]  # full attention
+    pols = parse_policies("R")
+    if a.duo_assignment:
+        names = json.loads(Path(a.duo_assignment).read_text())["assignment"]
+        pols = parse_policies("R,S256")
     if a.assignment:
         spec = json.loads(Path(a.assignment).read_text())
         pols = parse_policies(spec["policies"])
+        names = spec["assignment"]
         mp = {"policies": pols, "weights": assignment_weights(spec["assignment"], pols)}
-        a.chunks = [0]  # summaries need whole segments: single-pass prefill
+        a.chunks = [0]  # summaries need whole segments: single-pass prefill only
+    by = {p.name: p for p in pols}
+    analytic = lambda n: per_tok * sum(by[x].kv_tokens(a.frames, n) for row in names for x in row)
     rows = fixed_subset(load_rows("vnbench", "test"), 20)[:: max(1, 60 // a.prompts)][: a.prompts]
     with open(a.out, "a") as f:
         for chunk in a.chunks:
             for i, row in enumerate(rows):
-                r = measure(model, processor, row, a.frames, chunk or None, a.decode_tokens, mp)
-                r = {"config": a.name, "id": row["id"], "frames": a.frames, "chunk": chunk, "warmup": i == 0, **r}
+                r = measure(model, processor, row, a.frames, chunk or None, a.decode_tokens, mp, analytic)
+                r = {"config": a.name, "id": row["id"], "frames": a.frames, "chunk": chunk,
+                     "prefill": f"chunked {chunk}" if chunk else "single pass", "warmup": i == 0, **r}  # fmt: skip
                 f.write(json.dumps(r) + "\n")
                 f.flush()
                 print(json.dumps(r), flush=True)

@@ -16,6 +16,7 @@ Paired tests: exact McNemar on the same ids.
 
 import json
 import random
+import shutil
 import re
 from collections import defaultdict
 from math import comb
@@ -29,7 +30,7 @@ MP = R / "multipolicy"
 FIG = MP / "figures"
 FULL_VN = R / "vnbench/videog_v1_7b_full_f64.jsonl"
 FULL_NIAH = R / "niah/7b_full.jsonl"
-COLORS = {"full": "#191919", "duo": "#f47230", "exp1": "#00b894", "exp2": "#008a17", "old": "#ee7fac", "oldtext": "#6a4ce2", "init": "#999999",
+COLORS = {"full": "#191919", "duo": "#f47230", "exp1": "#00b894", "exp2": "#008a17", "old": "#ee7fac", "oldtext": "#6a4ce2", "init": "#999999", "probe": "#d28e05",
           "R": "#257de0", "S": "#f47230", "C": "#00b894", "swap": "#f2a600"}  # fmt: skip
 TEXT2, GRID = "#666666", "#e6e6e6"
 KV_BYTES_PER_TOKEN_HEAD = 2 * 128 * 2  # K and V, head_dim 128, fp16 (7B)
@@ -136,6 +137,17 @@ def main():
             kv = np.mean([sparsity_to_budget(s_, r["tokens"]) for r in rows.values()])
             configs[f"duo original text gates s{s_} (f64)"] = dict(rows=rows, method="oldtext", frames=64, kv=kv)
 
+    # Training-free probe from the -pooled worktree (text gates s0.75 + p=4 pooled
+    # frames on streaming heads), copied in once it is complete.
+    probe = R / "vnbench/7b_textgates_s0.75_pool4_f64.jsonl"
+    src = Path("/Users/parker/tinyML-final-project-pooled/results/vnbench") / probe.name
+    if src.exists() and len(load(src)) >= 150 and (not probe.exists() or len(load(probe)) < 150):
+        shutil.copy(src, probe)
+    rows = {r["id"]: r for r in load(probe) if r["id"] in ids60}
+    if rows:
+        kv = np.mean([sparsity_to_budget(0.75, r["tokens"], local=320 + 4 * 64) for r in rows.values()])
+        configs["probe: text gates s0.75 + pooled p=4 (f64)"] = dict(rows=rows, method="probe", frames=64, kv=kv)
+
     full_c = by_id(full60.values()) if full60 else {}
     tasks = sorted({r["type"] for r in full60.values()}) if full60 else []
     out += ["## VNBench, 60-question subset (20 per task, same ids for every row)", "",
@@ -174,7 +186,7 @@ def main():
     # ---------------- Fig 1: accuracy vs KV budget (64 frames)
     if plt and configs:
         fig, ax = plt.subplots(figsize=(6.5, 4.2))
-        for meth, lab in (("duo", "DuoAttention retrained (R/S)"), ("exp1", "Exp1 (R/S/C-frame)"), ("exp2", "Exp2 (R/S/C, W x granularity)"), ("old", "DuoAttention, original video gates"), ("oldtext", "DuoAttention, original text gates"), ("init", "init only: mean of old gates, no training")):
+        for meth, lab in (("duo", "DuoAttention retrained (R/S)"), ("exp1", "Exp1 (R/S/C-frame)"), ("exp2", "Exp2 (R/S/C, W x granularity)"), ("old", "DuoAttention, original video gates"), ("oldtext", "DuoAttention, original text gates"), ("init", "init only: mean of old gates, no training"), ("probe", "training-free probe (pooled p=4)")):
             pts = sorted((c["kv"], acc(by_id(c["rows"].values()))) for c in configs.values() if c["method"] == meth and c["frames"] == 64)
             if pts:
                 ax.plot(*zip(*pts), "-o", color=COLORS[meth], lw=2, ms=7, mec="white", mew=1.5, label=lab)
@@ -274,6 +286,21 @@ def main():
             nonr = np.array([[n[0] != "R" for n in row] for row in names])
             mm = m[nonr]
             out += [f"non-R heads: margin p(C)-p(S) > 0.5: {(mm > 0.5).sum()}, < -0.5: {(mm < -0.5).sum()}, indifferent (|margin| < 0.1): {(abs(mm) < 0.1).sum()} of {len(mm)}", ""]
+
+    # ---------------- VNBench ordering subset (10 per ord task)
+    ord_full = by_id(load(R / "vnbench/7b_full_ord_f64.jsonl"))
+    ord_files = sorted(R.glob("vnbench/*_ord_f64.jsonl"))
+    if ord_files:
+        out += ["## VNBench ordering, 30-question subset (10 per ord task, 64 frames)", "",
+                "| config | n | acc | ord_edit1 | ord_insert1 | ord_insert2 | vs full (b/c, p) | KV frac |", "|---|---|---|---|---|---|---|---|"]  # fmt: skip
+        for f in ord_files:
+            rows = load(f)
+            c = by_id(rows)
+            per = [acc({r["id"]: correct(r) for r in rows if r["type"] == t}) for t in ("ord_edit1", "ord_insert1", "ord_insert2")]
+            vs = "" if f.stem.startswith("7b_full") or not ord_full else "{1}/{2}, p={3:.3g}".format(*mcnemar(c, ord_full))
+            out.append(f"| {f.stem} | {len(rows)} | {acc(c):.3f} | " + " | ".join(f"{a:.2f}" for a in per)
+                       + f" | {vs} | {np.mean([r.get('kv_fraction', 1.0) for r in rows]):.3f} |")  # fmt: skip
+        out.append("")
 
     # ---------------- NIAH by length
     full_n = load(FULL_NIAH)

@@ -8,12 +8,17 @@ assign exp1_3types 0.5
 assign duo_retrain 0.5
 swap exp1_3types/assign_B0.25.json global
 swap exp1_3types/assign_B0.25.json 4frames
+swap exp1_3types/assign_B0.25.json strided16
 vnbench mp_exp1_3types_B0.25 exp1_3types/assign_B0.25.json
 vnbench mp_duo_retrain_B0.25 duo_retrain/assign_B0.25.json
 vnbench init_meangates_B0.25 init_meangates/assign_B0.25.json
 vnbench mp_exp1_3types_B0.25_swapCglobal exp1_3types/assign_B0.25_swapCglobal.json
 niah mp_exp1_3types_B0.25 exp1_3types/assign_B0.25.json
 niah mp_duo_retrain_B0.25 duo_retrain/assign_B0.25.json
+vnord 7b_full_ord none
+vnord mp_exp1_3types_B0.25_ord exp1_3types/assign_B0.25.json
+vnord mp_duo_retrain_B0.25_ord duo_retrain/assign_B0.25.json
+vnord mp_exp1_3types_B0.25_swapCglobal_ord exp1_3types/assign_B0.25_swapCglobal.json
 vnbench mp_exp1_3types_B0.5 exp1_3types/assign_B0.5.json
 vnbench mp_duo_retrain_B0.5 duo_retrain/assign_B0.5.json
 profile
@@ -26,6 +31,7 @@ efficiency full
 efficiency duo_B0.25 --duo-assignment duo_retrain/assign_B0.25.json
 nextqa 7b_full none
 vnbench mp_exp1_3types_B0.25_swapC4frames exp1_3types/assign_B0.25_swapC4frames.json
+vnbench mp_exp1_3types_B0.25_swapCstrided16 exp1_3types/assign_B0.25_swapCstrided16.json
 assign exp1_3types 0.25 --frames 16
 assign duo_retrain 0.25 --frames 16
 vnbench mp_exp1_3types_B0.25 exp1_3types/assign_B0.25_f16.json --frames 16

@@ -19,6 +19,7 @@ Job lines (`#` starts a comment):
   assign RUN BUDGET [--allowed ...]        hard assignment -> RUN/assign_B<B>.json
   swap ASSIGN_JSON GROUPING                every C head -> GROUPING (no retraining)
   vnbench TAG ASSIGN_JSON|none [args]      60-question subset, 64 frames (or --frames N)
+  vnord TAG ASSIGN_JSON|none [args]        VNBench ordering subset (10 per ord task), 64 frames
   niah TAG ASSIGN_JSON|none [args]         textqa NIAH 4k/8k/16k, 10 samples per (task, length)
   nextqa TAG ASSIGN_JSON|none [args]       100-question fixed subset, 32 frames
   profile                                  7B full-attention attention profile, 20 questions
@@ -51,8 +52,8 @@ QUEUE = Path(os.environ.get("MP_QUEUE", OUT / "queue.txt"))
 PAUSE = OUT / "PAUSE"
 # For ETAs only: seconds per training step / question.
 SPS = float(os.environ.get("SPS", 60))
-SPQ = {"vnbench": float(os.environ.get("EVAL_SPQ", 75)), "niah": 55.0, "nextqa": 35.0}
-COUNT = {"vnbench": 60, "niah": 90, "nextqa": 100}
+SPQ = {"vnbench": float(os.environ.get("EVAL_SPQ", 75)), "vnord": float(os.environ.get("EVAL_SPQ", 75)), "niah": 55.0, "nextqa": 35.0}
+COUNT = {"vnbench": 60, "vnord": 30, "niah": 90, "nextqa": 100}
 BUSY = re.compile(
     r"^/[^ ]*Python[^ ]* .*(-m (videoqa\.inference|videoqa\.pooled_probe|textqa\.inference|videoqa\.train_gates|"
     r"mlx_vlm\.models\.qwen2\.duoattention\.train|mlx_vlm\.convert)|probe_train_memory)"
@@ -143,7 +144,7 @@ def frames_of(line, default):
 
 
 def result_file(kind, tag, line=""):
-    if kind == "vnbench":
+    if kind in ("vnbench", "vnord"):
         return P / f"results/vnbench/{tag}_f{frames_of(line, 64)}.jsonl"
     if kind == "nextqa":
         return P / f"results/nextqa/{tag}_f32.jsonl"
@@ -187,7 +188,7 @@ def do(line):
         return run([PY, "-m", "videoqa.assign_multipolicy", run_dir, "--budget", budget] + extra, OUT / "assign.log") == 0
     if kind == "swap":
         return run([PY, "-m", "videoqa.assign_multipolicy", path(a[0]), "--swap-c", a[1]], OUT / "assign.log") == 0
-    if kind in ("vnbench", "nextqa", "niah"):
+    if kind in ("vnbench", "vnord", "nextqa", "niah"):
         tag, aj, extra = a[0], path(a[1]), a[2:]
         res = result_file(kind, tag, line)
         if rows(res) >= COUNT[kind]:
@@ -199,8 +200,9 @@ def do(line):
         if kind == "niah":
             cmd = [PY, "-u", "-m", "textqa.inference", "--model", MODEL, "--name", tag, "--samples", "10"] + am + extra
         else:
-            sub = ["--subset", "60"] if kind == "vnbench" else ["--limit", "100"]
-            cmd = [PY, "-u", "-m", "videoqa.inference", "--dataset", kind, "--model", MODEL, "--name", tag] + sub + am + extra
+            sub = {"vnbench": ["--subset", "60"], "vnord": ["--subset-ord", "30"], "nextqa": ["--limit", "100"]}[kind]
+            ds = "vnbench" if kind == "vnord" else kind
+            cmd = [PY, "-u", "-m", "videoqa.inference", "--dataset", ds, "--model", MODEL, "--name", tag] + sub + am + extra
         wait_gpu()
         say(f"  {tag}: {rows(res)}/{COUNT[kind]} done, ETA {dt.datetime.now() + dt.timedelta(seconds=estimate(line)):%a %H:%M}")
         run(cmd, OUT / f"eval_{tag}.log")

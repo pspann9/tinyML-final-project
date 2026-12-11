@@ -47,7 +47,7 @@ from mlx_vlm.utils import prepare_inputs  # noqa: E402
 
 from videoqa.frames import sample_frames  # noqa: E402
 from videoqa.nextqa.dataset import load_nextqa  # noqa: E402
-from videoqa.vnbench.dataset import RETRIEVAL, load_vnbench  # noqa: E402
+from videoqa.vnbench.dataset import ORDERING, RETRIEVAL, load_vnbench  # noqa: E402
 
 MODEL_ID = "llava-hf/llava-onevision-qwen2-0.5b-ov-hf"
 RESULTS_DIR = ROOT / "results"
@@ -204,6 +204,7 @@ def main():
     p.add_argument("--pool-bias", action="store_true", help="add ln(196/p) to each pooled token's logit")
     p.add_argument("--chunk-size", type=int, default=None, help="chunked pre-fill: tokens per chunk (default: whole prompt at once)")
     p.add_argument("--assignment", default=None, help="per-head multi-policy assignment JSON (videoqa.assign_multipolicy); simulated by masks, KV accounted analytically")
+    p.add_argument("--subset-ord", type=int, default=None, help="fixed seeded subset of the 3 ordering tasks: N/3 per task (e.g. 30 = 10 each)")
     p.add_argument("--subset", type=int, default=None, help="fixed seeded subset: N/n_tasks questions per task (e.g. 60 = 20 each for the 3 retrieval tasks)")
     args = p.parse_args()
     frames_per_video = args.frames or DEFAULT_FRAMES[args.dataset]
@@ -252,7 +253,11 @@ def main():
     else:
         print("Full attention")
 
+    if args.subset_ord:
+        args.tasks = list(ORDERING)
     rows = load_rows(args.dataset, args.split, args.tasks, args.tries)
+    if args.subset_ord:
+        rows = fixed_subset(rows, args.subset_ord // len(ORDERING))
     if args.subset:
         n_tasks = len({r["type"] for r in rows})
         rows = fixed_subset(rows, args.subset // n_tasks)

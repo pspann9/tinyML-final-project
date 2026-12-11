@@ -113,15 +113,44 @@ haystacks, 900 questions); test uses the NExT-QA haystacks (50). The training sc
 asserts the two are disjoint at start-up.
 
 **Hard assignment at budget B** (`videoqa.assign_multipolicy`), with actual per-head KV
-tokens (S = 320, C256:frame = 384, R ≈ 12.6k at 64 frames; `--frames N` recomputes them):
+tokens (S = 320, C256:frame = 384, R ≈ 12.6k at 64 frames):
 
-1. Rank heads by p_R and give R to the top heads while total KV ≤ B · full KV.
-2. Each other head takes the argmax over its non-R types by p_type.
-3. If that type has options, take the argmax of p_param.
+- **Ranking.** `probs.json` stores `log_w_tau1`, the log branch weights from the logits at
+  τ = 1. Each head's R score is log w_R − logsumexp(log w_non-R) (= z_R − logsumexp(z_S, z_C)).
+  - This score is tie-free. Saturated float32 probabilities at τ = 0.1 tie at exactly 1.0,
+    and ties would otherwise be broken by layer index (a reviewer blocker, fixed and
+    tested). The ranking of R against the rest also doesn't depend on τ.
+  - The step-50 snapshot and the drift logging use the same score.
+1. R goes to the top heads while total KV ≤ B · full KV.
+2. Each other head takes the argmax over its non-R types (summed branch weight).
+3. If that type has options, it takes the argmax over its options.
+4. It raises if even the all-local floor is over budget.
 
-Both gate levels are saved in the json. `--allowed` restricts to a policy subset and
-renormalises both levels. `--swap-c g` rewrites an assignment so every C head uses
-grouping g (no retraining).
+Both gate levels (`p_type` and `p_param` at τ_end, and `log_w_tau1`) are saved in the json.
+
+- `--allowed` restricts to a policy subset, renormalising FLAT over the allowed branches'
+  product weights p_type · p_param.
+- `--swap-c g` rewrites an assignment so every C head uses grouping g (no retraining).
+- `--frames N --r-heads-from J` is for the length sweep. It keeps the SAME R heads as the
+  64-frame assignment J (a fixed head count) at N frames and records the resulting KV
+  fraction; B is not recomputed per length.
+- Margins p(C) − p(S) and "indifferent" (|margin| < 0.1) are computed at τ = 1 from the
+  logits for every run, so they are comparable.
+
+**Run safety.** Each run stores a config hash in `config.json` and in the checkpoint
+metadata. The hash covers policies, steps, frames, lr, λ, λ2, the τ schedule, seed, the
+text-length args, the model, and the init file's bytes.
+
+- Resuming with a different config is refused.
+- A finished run with the same hash is skipped; with a different hash it is refused.
+- On resume, the gate history is truncated to the checkpoint step.
+
+**Confirmed simplifications.**
+
+- Text-only prompts drop the trailing partial 196-token block.
+- Compensation tokens are frozen after prefill, so decode never updates them.
+- A segment's summary covers the whole segment even where part of it is still inside the
+  query's recent window.
 
 **Eval.**
 

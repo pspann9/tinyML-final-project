@@ -16,7 +16,7 @@ O=$SMOKE_ROOT/results/multipolicy
 G05=$SMOKE_ROOT/mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/vnbench_f32_lam0.5/gates.npy
 # only the warm-start baseline assignment is 7B-shaped: rebuild it for 0.5B
 rm -rf $O/init_meangates
-PYTHONPATH=$SMOKE_ROOT/mlx_vlm HF_HUB_OFFLINE=1 $PY -m videoqa.assign_multipolicy $O/init_meangates --from-init $G05 --policies exp1 > $O/smoke_init.log 2>&1 || { echo "SMOKE FAILED init_meangates"; exit 1; }
+PYTHONPATH=$SMOKE_ROOT/mlx_vlm HF_HUB_OFFLINE=1 $PY -m videoqa.assign_multipolicy $O/init_meangates --from-init $G05 --policies R,S256 > $O/smoke_init.log 2>&1 || { echo "SMOKE FAILED init_meangates"; exit 1; }
 PYTHONPATH=$SMOKE_ROOT/mlx_vlm HF_HUB_OFFLINE=1 $PY -m videoqa.assign_multipolicy $O/init_meangates --budget 0.25 >> $O/smoke_init.log 2>&1 || { echo "SMOKE FAILED init assign"; exit 1; }
 # same queue, 3 training steps; the 7B full-attention reference rows are not in the subset files for 0.5B
 sed -E 's/--steps 100/--steps 3/; /^train exp1_3types/s/--frames 16/--frames-choices 16,32/' $SRC/results/multipolicy/queue.txt | sed -E 's/^# (vnfull)/\1/' > $O/queue.txt

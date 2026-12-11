@@ -18,7 +18,14 @@ import time
 
 from pathlib import Path
 
-from videoqa.inference import MODEL_ID, RESULTS_DIR, kv_accounting, parse_heads  # also puts mlx_vlm on the path
+from videoqa.inference import (  # also puts mlx_vlm on the path
+    MODEL_ID,
+    RESULTS_DIR,
+    check_resume,
+    kv_accounting,
+    parse_heads,
+    run_signature,
+)
 
 import mlx.core as mx  # noqa: E402
 
@@ -116,6 +123,9 @@ def main():
     p.add_argument("--recent-size", type=int, default=256)
     p.add_argument("--assignment", default=None, help="per-head multi-policy assignment JSON (videoqa.assign_multipolicy)")
     args = p.parse_args()
+    sig = run_signature(args)
+    out = RESULTS_DIR / "niah" / f"{args.name}.jsonl"
+    prior = check_resume(out, sig)  # refuses rows from another configuration
 
     # MLX otherwise keeps freed buffers cached; on the 4-bit 7B at 16K that
     # grew the process from ~8 GB to 12+ GB and into swap. Results unchanged.
@@ -156,11 +166,8 @@ def main():
         count_tokens=lambda text: len(tok.encode(text, add_special_tokens=False)),
         wrap=lambda question: apply_chat_template(processor, model.config, question, num_images=0),
     )
-    out = RESULTS_DIR / "niah" / f"{args.name}.jsonl"
     out.parent.mkdir(parents=True, exist_ok=True)
-    done = set()
-    if out.exists():  # resume: skip prompts already answered
-        done = {r["id"] for r in map(json.loads, out.read_text().splitlines())}
+    done = {r["id"] for r in prior}  # resume: skip prompts already answered
 
     total = correct = 0
     with open(out, "a") as f:
@@ -181,6 +188,7 @@ def main():
                 "kv_bytes": kv_bytes, "seconds": round(time.time() - start, 2),
             }  # fmt: skip
             result.update(extra)
+            result["run_sig"] = sig
             f.write(json.dumps(result) + "\n")
             f.flush()
             correct += result["score"]

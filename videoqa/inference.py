@@ -117,6 +117,36 @@ def answer_assignment(model, processor, frames, row, mp):
     return letters[best], option_logits.tolist(), acct, ids.shape[1]
 
 
+SIG_KEYS = ("model", "assignment", "sparsity", "gates", "duo_heads", "sink_size", "recent_size", "pooled_p",
+            "pool_razor", "pool_rope", "pool_bias", "chunk_size", "frames", "subset", "subset_ord", "limit",
+            "tasks", "tries", "split", "force_needles", "lengths", "samples")  # fmt: skip
+
+
+def run_signature(args):
+    """Hash of everything that defines an eval's answers, including the
+    assignment / gates files' bytes, stored in every result row."""
+    import hashlib
+
+    d = {k: getattr(args, k) for k in SIG_KEYS if hasattr(args, k)}
+    for k in ("assignment", "gates", "duo_heads"):
+        v = d.get(k)
+        if v and Path(v).is_file():
+            d[k + "_sha"] = hashlib.sha256(Path(v).read_bytes()).hexdigest()
+    return hashlib.sha256(json.dumps(d, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def check_resume(out, sig):
+    """Rows already in `out`, keyed by id; refuses (SystemExit) if any row was
+    written by a different configuration (or has no signature)."""
+    rows = [json.loads(l) for l in Path(out).read_text().splitlines() if l.strip()] if Path(out).exists() else []
+    bad = [r for r in rows if r.get("run_sig") != sig]
+    if bad:
+        raise SystemExit(f"{out}: {len(bad)}/{len(rows)} rows come from another configuration "
+                         f"(run_sig {bad[0].get('run_sig')!r} != {sig!r}); refusing to resume. "
+                         "Move the file away or use another --name.")
+    return rows
+
+
 def fixed_subset(rows, per_task, seed=0):
     """The same `per_task` questions of each task every run (seeded, by id)."""
     out = []
@@ -209,6 +239,25 @@ def main():
     args = p.parse_args()
     frames_per_video = args.frames or DEFAULT_FRAMES[args.dataset]
 
+    if args.subset_ord:
+        args.tasks = list(ORDERING)
+    rows = load_rows(args.dataset, args.split, args.tasks, args.tries)
+    if args.subset_ord:
+        rows = fixed_subset(rows, args.subset_ord // len(ORDERING))
+    if args.subset:
+        n_tasks = len({r["type"] for r in rows})
+        rows = fixed_subset(rows, args.subset // n_tasks)
+    if args.limit:  # same subset every run, so configs answer the same questions
+        rows = random.Random(0).sample(rows, min(args.limit, len(rows)))
+    args.frames = frames_per_video
+    sig = run_signature(args)
+    out = RESULTS_DIR / args.dataset / f"{args.name}_f{frames_per_video}.jsonl"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    done = {(r["id"], r["try"]) for r in check_resume(out, sig)}  # resume: skip rows already answered
+    if all((r["id"], r["try"]) in done for r in rows):
+        print(f"{out}: all {len(rows)} questions already answered with this configuration")
+        return
+
     # MLX otherwise keeps freed buffers cached; on the 4-bit 7B that pushes a
     # 16 GB Mac into swap. Results unchanged.
     mx.set_cache_limit(1 << 30)
@@ -253,22 +302,6 @@ def main():
     else:
         print("Full attention")
 
-    if args.subset_ord:
-        args.tasks = list(ORDERING)
-    rows = load_rows(args.dataset, args.split, args.tasks, args.tries)
-    if args.subset_ord:
-        rows = fixed_subset(rows, args.subset_ord // len(ORDERING))
-    if args.subset:
-        n_tasks = len({r["type"] for r in rows})
-        rows = fixed_subset(rows, args.subset // n_tasks)
-    if args.limit:  # same subset every run, so configs answer the same questions
-        rows = random.Random(0).sample(rows, min(args.limit, len(rows)))
-    out = RESULTS_DIR / args.dataset / f"{args.name}_f{frames_per_video}.jsonl"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    done = set()
-    if out.exists():  # resume: skip rows already answered
-        done = {(r["id"], r["try"]) for r in map(json.loads, out.read_text().splitlines())}
-
     correct = total = 0
     with open(out, "a") as f:
         for n, row in enumerate(rows, 1):
@@ -290,6 +323,9 @@ def main():
                 "kv_bytes": kv_bytes, "seconds": round(time.time() - start, 2),
             }  # fmt: skip
             result.update(extra)
+            result["run_sig"] = sig
+            result["run_args"] = {"frames": frames_per_video, "subset": args.subset, "subset_ord": args.subset_ord,
+                                  "limit": args.limit, "assignment": args.assignment}  # fmt: skip
             f.write(json.dumps(result) + "\n")
             f.flush()
             correct += pred == row["answer"]

@@ -213,8 +213,9 @@ def do(line):
     if kind in ("vnbench", "vnord", "vnfull", "nextqa", "niah"):
         tag, aj, extra = a[0], path(a[1]), a[2:]
         res = result_file(kind, tag, line)
-        if rows(res) >= COUNT[kind]:
-            return True
+        # No skip on the row count: the eval itself returns at once when every
+        # question was answered with the same run signature, and refuses files
+        # written by another configuration (stale results).
         if aj != "none" and not Path(aj).exists():
             say(f"  missing assignment {aj}")
             return False
@@ -227,7 +228,10 @@ def do(line):
             cmd = [PY, "-u", "-m", "videoqa.inference", "--dataset", ds, "--model", MODEL, "--name", tag] + sub + am + extra
         wait_gpu()
         say(f"  {tag}: {rows(res)}/{COUNT[kind]} done, ETA {dt.datetime.now() + dt.timedelta(seconds=estimate(line)):%a %H:%M}")
-        run(cmd, OUT / f"eval_{tag}.log")
+        rc = run(cmd, OUT / f"eval_{tag}.log")
+        if rc != 0:
+            say(f"ERROR {tag}: eval exited {rc} (see {OUT / f'eval_{tag}.log'})")
+            return False
         n = rows(res)
         if n:
             r = [json.loads(l) for l in open(res)]

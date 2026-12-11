@@ -530,3 +530,25 @@ def test_exact_s_c_ties_go_to_the_cheaper_s():
     params = spec.init(28, 4, mx.full((28, 4), 0.5))  # S and C split the rest exactly
     names, _ = hard_assignment(spec, spec.log_weights(params, 1.0), 0.25)
     assert {n for row in names for n in row} <= {"R", "S256"}
+
+
+def test_eval_signature_refuses_stale_rows(tmp_path):
+    import argparse
+
+    from videoqa.inference import check_resume, run_signature
+
+    asg = tmp_path / "a.json"
+    asg.write_text('{"x": 1}')
+    a = argparse.Namespace(model="m", assignment=str(asg), frames=64, subset=60, limit=None)
+    sig = run_signature(a)
+    assert sig == run_signature(argparse.Namespace(**vars(a)))
+    assert run_signature(argparse.Namespace(**{**vars(a), "frames": 32})) != sig
+    out = tmp_path / "r.jsonl"
+    out.write_text(json.dumps({"id": 1, "run_sig": sig}) + "\n")
+    assert len(check_resume(out, sig)) == 1
+    asg.write_text('{"x": 2}')  # same path, different assignment
+    with pytest.raises(SystemExit):
+        check_resume(out, run_signature(a))
+    out.write_text(json.dumps({"id": 1}) + "\n")  # legacy row without a signature
+    with pytest.raises(SystemExit):
+        check_resume(out, sig)

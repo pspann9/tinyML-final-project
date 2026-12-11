@@ -19,6 +19,7 @@ Job lines (`#` starts a comment):
   assign RUN BUDGET [--allowed ...]        hard assignment -> RUN/assign_B<B>.json
   swap ASSIGN_JSON GROUPING                every C head -> GROUPING (no retraining)
   vnbench TAG ASSIGN_JSON|none [args]      60-question subset, 64 frames (or --frames N)
+  vnfull TAG ASSIGN_JSON|none [args]       all 150 VNBench retrieval questions, 64 frames
   vnord TAG ASSIGN_JSON|none [args]        VNBench ordering subset (10 per ord task), 64 frames
   niah TAG ASSIGN_JSON|none [args]         textqa NIAH 4k/8k/16k, 10 samples per (task, length)
   nextqa TAG ASSIGN_JSON|none [args]       100-question fixed subset, 32 frames
@@ -28,7 +29,8 @@ Job lines (`#` starts a comment):
   sh COMMAND...                            any shell command (run from the worktree)
 Relative paths are under results/multipolicy/.
 
-  nohup python scripts/multipolicy_runner.py >> results/multipolicy/runner.log 2>&1 &
+  RUN_ROOT=/Users/parker/tinyML-final-project-run nohup python3 $RUN_ROOT/scripts/multipolicy_runner.py \
+    >> $RUN_ROOT/results/multipolicy/runner.log 2>&1 &
 """
 
 import datetime as dt
@@ -41,8 +43,10 @@ import sys
 import time
 from pathlib import Path
 
-P = Path("/Users/parker/tinyML-final-project-multipolicy")
-PY = "/Users/parker/tinyML-final-project/mlx_vlm/.venv/bin/python"
+# Worktree the jobs run from (code, data symlinks, results): $RUN_ROOT, else
+# the checkout this script lives in. PYTHONPATH is set from it.
+P = Path(os.environ.get("RUN_ROOT", Path(__file__).resolve().parents[1])).resolve()
+PY = os.environ.get("PY", "/Users/parker/tinyML-final-project/mlx_vlm/.venv/bin/python")
 MODEL = str(Path.home() / "models/llava-onevision-qwen2-7b-ov-4bit")
 # Warm start for every run: element-wise mean of the 7B text gates (runs/7b_lam0.5)
 # and video gates (runs/7b_vnbench_f32_lam0.5); both (28, 4), original head order.
@@ -52,8 +56,9 @@ QUEUE = Path(os.environ.get("MP_QUEUE", OUT / "queue.txt"))
 PAUSE = OUT / "PAUSE"
 # For ETAs only: seconds per training step / question.
 SPS = float(os.environ.get("SPS", 60))
-SPQ = {"vnbench": float(os.environ.get("EVAL_SPQ", 75)), "vnord": float(os.environ.get("EVAL_SPQ", 75)), "niah": 55.0, "nextqa": 35.0}
-COUNT = {"vnbench": 60, "vnord": 30, "niah": 90, "nextqa": 100}
+SPQ = {"vnbench": float(os.environ.get("EVAL_SPQ", 75)), "vnord": float(os.environ.get("EVAL_SPQ", 75)),
+       "vnfull": float(os.environ.get("EVAL_SPQ", 75)), "niah": 55.0, "nextqa": 35.0}
+COUNT = {"vnbench": 60, "vnord": 30, "vnfull": 150, "niah": 90, "nextqa": 100}
 BUSY = re.compile(
     r"^/[^ ]*Python[^ ]* .*(-m (videoqa\.inference|videoqa\.pooled_probe|textqa\.inference|videoqa\.train_gates|"
     r"mlx_vlm\.models\.qwen2\.duoattention\.train|mlx_vlm\.convert)|probe_train_memory)"
@@ -144,7 +149,7 @@ def frames_of(line, default):
 
 
 def result_file(kind, tag, line=""):
-    if kind in ("vnbench", "vnord"):
+    if kind in ("vnbench", "vnord", "vnfull"):
         return P / f"results/vnbench/{tag}_f{frames_of(line, 64)}.jsonl"
     if kind == "nextqa":
         return P / f"results/nextqa/{tag}_f32.jsonl"
@@ -188,7 +193,7 @@ def do(line):
         return run([PY, "-m", "videoqa.assign_multipolicy", run_dir, "--budget", budget] + extra, OUT / "assign.log") == 0
     if kind == "swap":
         return run([PY, "-m", "videoqa.assign_multipolicy", path(a[0]), "--swap-c", a[1]], OUT / "assign.log") == 0
-    if kind in ("vnbench", "vnord", "nextqa", "niah"):
+    if kind in ("vnbench", "vnord", "vnfull", "nextqa", "niah"):
         tag, aj, extra = a[0], path(a[1]), a[2:]
         res = result_file(kind, tag, line)
         if rows(res) >= COUNT[kind]:
@@ -200,8 +205,8 @@ def do(line):
         if kind == "niah":
             cmd = [PY, "-u", "-m", "textqa.inference", "--model", MODEL, "--name", tag, "--samples", "10"] + am + extra
         else:
-            sub = {"vnbench": ["--subset", "60"], "vnord": ["--subset-ord", "30"], "nextqa": ["--limit", "100"]}[kind]
-            ds = "vnbench" if kind == "vnord" else kind
+            sub = {"vnbench": ["--subset", "60"], "vnord": ["--subset-ord", "30"], "vnfull": [], "nextqa": ["--limit", "100"]}[kind]
+            ds = "vnbench" if kind in ("vnord", "vnfull") else kind
             cmd = [PY, "-u", "-m", "videoqa.inference", "--dataset", ds, "--model", MODEL, "--name", tag] + sub + am + extra
         wait_gpu()
         say(f"  {tag}: {rows(res)}/{COUNT[kind]} done, ETA {dt.datetime.now() + dt.timedelta(seconds=estimate(line)):%a %H:%M}")

@@ -6,8 +6,8 @@
 #     alternating) at 16 frames for exp1 (3 branches) and exp2 (10 branches).
 #     s/step = mean of steps 1-4 (step 0 is warmup); peak from the log.
 # Logs: results/multipolicy/bench/*.log
-P=/Users/parker/tinyML-final-project-multipolicy; cd $P || exit 1
-PY=/Users/parker/tinyML-final-project/mlx_vlm/.venv/bin/python
+P=${RUN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}; cd $P || exit 1
+PY=${PY:-/Users/parker/tinyML-final-project/mlx_vlm/.venv/bin/python}
 export PYTHONPATH=$P/mlx_vlm HF_HUB_OFFLINE=1
 M05=llava-hf/llava-onevision-qwen2-0.5b-ov-hf
 M7=$HOME/models/llava-onevision-qwen2-7b-ov-4bit

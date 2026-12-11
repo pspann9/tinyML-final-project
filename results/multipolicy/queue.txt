@@ -38,3 +38,11 @@ vnbench mp_exp1_3types_B0.25 exp1_3types/assign_B0.25_f16.json --frames 16
 vnbench mp_duo_retrain_B0.25 duo_retrain/assign_B0.25_f16.json --frames 16
 vnbench mp_exp1_3types_B0.25 exp1_3types/assign_B0.25_f32.json --frames 32
 vnbench mp_duo_retrain_B0.25 duo_retrain/assign_B0.25_f32.json --frames 32
+# --- lowest priority: third budget point
+assign exp1_3types 0.15
+assign duo_retrain 0.15
+vnbench mp_exp1_3types_B0.15 exp1_3types/assign_B0.15.json
+vnbench mp_duo_retrain_B0.15 duo_retrain/assign_B0.15.json
+# --- OPTIONAL (drop if short on time): headline rerun on all 150 retrieval questions
+vnfull mp_exp1_3types_B0.25_all150 exp1_3types/assign_B0.25.json
+vnfull mp_duo_retrain_B0.25_all150 duo_retrain/assign_B0.25.json

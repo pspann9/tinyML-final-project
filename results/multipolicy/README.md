@@ -223,12 +223,32 @@ INIT=results/multipolicy/init_gates_mean_text_video.npy
 
 ### Queue runner (pause / insert)
 
-`scripts/multipolicy_runner.py` runs `results/multipolicy/queue.txt` top to bottom:
+**Frozen run copy.** The queue runs from a separate detached worktree at the reviewed
+commit, never from the development worktree:
+
+```
+git -C /Users/parker/tinyML-final-project-multipolicy worktree add --detach /Users/parker/tinyML-final-project-run <reviewed-commit>
+cd /Users/parker/tinyML-final-project-run
+ln -s /Users/parker/tinyML-final-project/data/vnbench data/vnbench   # if not already there
+ln -s /Users/parker/tinyML-final-project/data/nextqa data/nextqa
+export RUN_ROOT=/Users/parker/tinyML-final-project-run
+```
+
+- The runner and `scripts/bench_multipolicy.sh` take the worktree root from `$RUN_ROOT`
+  (default: their own checkout) and set `PYTHONPATH=$RUN_ROOT/mlx_vlm` from it. All
+  other paths are relative to the code's own file.
+- Results, checkpoints and logs go under `$RUN_ROOT/results/` (training runs:
+  `$RUN_ROOT/results/multipolicy/<run>/`).
+- To move the run copy to a newer reviewed commit, do it between queue items: `touch
+  PAUSE`, wait for the current job to end, then `git -C $RUN_ROOT checkout --detach
+  <commit>` and `rm PAUSE`.
+
+`scripts/multipolicy_runner.py` runs `$RUN_ROOT/results/multipolicy/queue.txt` top to bottom:
 
 - **Taking jobs.** It re-reads the file before every job, so you can edit, insert, reorder
   or delete lines at any time; the running job is not affected. See the runner docstring
-  for the job syntax: `train`, `assign`, `swap`, `vnbench`, `niah`, `nextqa`, `profile`,
-  `analysis`, `efficiency`, `sh`.
+  for the job syntax: `train`, `assign`, `swap`, `vnbench`, `vnord`, `vnfull`, `niah`,
+  `nextqa`, `profile`, `analysis`, `efficiency`, `sh`.
 - **Done and failed jobs.** A finished job's line moves to `queue_done.txt`. A job that
   fails 3 times moves to `queue_failed.txt`.
 - **Waiting for the GPU.** Before each GPU job it waits until no other model process runs
@@ -236,17 +256,21 @@ INIT=results/multipolicy/init_gates_mean_text_video.npy
 - **Resuming.** Every job resumes: training from its checkpoint, evals from their jsonl.
 
 ```
-nohup python3 scripts/multipolicy_runner.py >> results/multipolicy/runner.log 2>&1 &
-SPS=<s/step> python3 scripts/multipolicy_runner.py plan     # ETAs for the current queue
+RUN_ROOT=/Users/parker/tinyML-final-project-run nohup python3 $RUN_ROOT/scripts/multipolicy_runner.py \
+    >> $RUN_ROOT/results/multipolicy/runner.log 2>&1 &
+RUN_ROOT=... SPS=<s/step> python3 $RUN_ROOT/scripts/multipolicy_runner.py plan   # ETAs
 ```
 
 - **Insert Exp2 next:** add a line at the top of `queue.txt` (just below the comments),
   e.g. `train exp2 exp2 --steps 100 --frames 16 --reg-weight 0.5 --lr 0.1`. It starts
   when the current job ends.
-- **Pause:** `touch results/multipolicy/PAUSE`. No new job starts; `rm` it to continue.
+- **Pause:** `touch $RUN_ROOT/results/multipolicy/PAUSE`. No new job starts; `rm` it to
+  continue.
 - **Preempt now:** `touch PAUSE`, then kill the running job's python process. Its line
   stays in the queue and the try is not counted. Insert your line, then `rm PAUSE`.
   The killed job resumes later.
+- **Optional items** are marked `# OPTIONAL` in `queue.txt`. Delete their lines to drop
+  them.
 
 ## Status / results
 

@@ -59,6 +59,39 @@ def subset_ids(full_rows, per_task=20, seed=0):
     return keep
 
 
+def merge_nested(full_rows):
+    """[(name, n, rows)] for every base 60-question file X_f64.jsonl with
+    extension files X_ext100 (and X_ext150) that complete the nested subsets.
+    Raises on overlapping ids or mixed assignments/models/frames."""
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from videoqa.subsets import nested_subset_ids
+
+    out = []
+    for ext in sorted(R.glob("vnbench/*_ext100_f64.jsonl")):
+        name = ext.name[: -len("_ext100_f64.jsonl")]
+        parts = [R / f"vnbench/{name}_f64.jsonl", ext]
+        for n in (100, 150):
+            if n == 150:
+                parts.append(R / f"vnbench/{name}_ext150_f64.jsonl")
+            files = [load(f) for f in parts]
+            if any(not f for f in files):
+                break
+            rows = [r for f in files for r in f]
+            ids = [r["id"] for r in rows]
+            if len(ids) != len(set(ids)):
+                raise SystemExit(f"{name}: overlapping ids across {[p.name for p in parts]}")
+            if set(ids) != nested_subset_ids(full_rows, n):
+                print(f"{name}: merged ids are not the nested {n} yet ({len(ids)} rows); skipped")
+                break
+            keys = {(r.get("run_args", {}).get("assignment_sha"), r.get("run_args", {}).get("model"), r["frames"]) for r in rows}
+            if len(keys) != 1 or any("run_args" not in r for r in rows):
+                raise SystemExit(f"{name}: merged files mix assignments/models/frames: {keys}")
+            out.append((name, n, rows))
+    return out
+
+
 def correct(r):
     return float(r["score"]) if "score" in r else float(r["pred"] == r["gt"])
 
@@ -120,7 +153,7 @@ def main():
     for f in sorted(R.glob("vnbench/mp_*_f*.jsonl")) + sorted(R.glob("vnbench/init_meangates_*_f*.jsonl")):
         m = re.match(r"(.+)_f(\d+)\.jsonl", f.name)
         name, frames = m.group(1), int(m.group(2))
-        if "_all150" in name or name.endswith("_ord"):  # other question sets: own tables
+        if re.search(r"_ext\d+$", name) or name.endswith("_ord"):  # other question sets: own tables
             continue
         rows = {r["id"]: r for r in load(f) if r["id"] in ids60}
         if not rows or method_of(name) is None:
@@ -292,17 +325,18 @@ def main():
             mm = m[nonr]
             out += [f"non-R heads: margin p(C)-p(S) > 0.5: {(mm > 0.5).sum()}, < -0.5: {(mm < -0.5).sum()}, indifferent (|margin| < 0.1): {(abs(mm) < 0.1).sum()} of {len(mm)}", ""]
 
-    # ---------------- VNBench, all 150 retrieval questions (optional headline reruns)
-    all150 = sorted(R.glob("vnbench/*_all150_f64.jsonl"))
-    if all150 and full_rows:
+    # ---------------- VNBench, nested 100 / 150 (base 60 run + extension runs, merged by id)
+    merged = merge_nested(full_rows)
+    if merged:
         fa = by_id(full_rows)
-        out += ["## VNBench, all 150 retrieval questions (64 frames)", "",
-                "| config | n | acc | vs full (b/c, p) | KV frac |", "|---|---|---|---|---|",
-                f"| full (7B) | {len(fa)} | {acc(fa):.3f} | | 1.000 |"]  # fmt: skip
-        for f in all150:
-            rows = load(f)
+        out += ["## VNBench, nested 100 / 150 questions (64 frames; base 60-question run + extension runs)", "",
+                "Merged only when the files hold disjoint ids, together exactly the nested subset, all from the same "
+                "assignment file (sha), model and frame count.", "",
+                "| config | n | acc | full acc (same ids) | vs full (b/c, p) | KV frac |", "|---|---|---|---|---|---|"]  # fmt: skip
+        for name, n, rows in merged:
             c = by_id(rows)
-            out.append(f"| {f.stem} | {len(rows)} | {acc(c):.3f} | " + "{1}/{2}, p={3:.3g}".format(*mcnemar(c, fa))
+            f_ = {i: fa[i] for i in c}
+            out.append(f"| {name} | {n} | {acc(c):.3f} | {acc(f_):.3f} | " + "{1}/{2}, p={3:.3g}".format(*mcnemar(c, f_))
                        + f" | {np.mean([r.get('kv_fraction', 1.0) for r in rows]):.3f} |")  # fmt: skip
         out.append("")
 

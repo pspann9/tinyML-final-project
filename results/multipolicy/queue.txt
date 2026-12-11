@@ -31,6 +31,10 @@ efficiency full
 efficiency duo_B0.25 --duo-assignment duo_retrain/assign_B0.25.json
 efficiency exp1_B0.25 --assignment exp1_3types/assign_B0.25.json
 nextqa 7b_full none
+# --- (Exp2 evals go above this line) headline B=0.25 runs on the nested 100: the 40 ids not in the 60
+vnbench mp_exp1_3types_B0.25_ext100 exp1_3types/assign_B0.25.json --subset 100 --exclude-subset 60
+vnbench mp_duo_retrain_B0.25_ext100 duo_retrain/assign_B0.25.json --subset 100 --exclude-subset 60
+# --- secondary
 vnbench mp_exp1_3types_B0.25_swapC4frames exp1_3types/assign_B0.25_swapC4frames.json
 vnbench mp_exp1_3types_B0.25_swapCstrided16 exp1_3types/assign_B0.25_swapCstrided16.json
 assign exp1_3types 0.25 --frames 16 --r-heads-from exp1_3types/assign_B0.25.json
@@ -44,6 +48,6 @@ assign exp1_3types 0.15
 assign duo_retrain 0.15
 vnbench mp_exp1_3types_B0.15 exp1_3types/assign_B0.15.json
 vnbench mp_duo_retrain_B0.15 duo_retrain/assign_B0.15.json
-# --- OPTIONAL (drop if short on time): headline rerun on all 150 retrieval questions
-vnfull mp_exp1_3types_B0.25_all150 exp1_3types/assign_B0.25.json
-vnfull mp_duo_retrain_B0.25_all150 duo_retrain/assign_B0.25.json
+# --- OPTIONAL (drop if short on time): extend the headline B=0.25 runs to all 150 retrieval questions
+vnbench mp_exp1_3types_B0.25_ext150 exp1_3types/assign_B0.25.json --subset 150 --exclude-subset 100
+vnbench mp_duo_retrain_B0.25_ext150 duo_retrain/assign_B0.25.json --subset 150 --exclude-subset 100

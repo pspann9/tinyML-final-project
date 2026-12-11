@@ -575,3 +575,21 @@ def test_kv_dims_on_llava_onevision_language_model():
 
     lm = OVLM(config(6, 3, 8, layers=2))
     assert kv_dims(lm) == (8, 3)
+
+
+def test_nested_subsets():
+    from videoqa.subsets import nested_subset_ids, per_task_counts
+
+    rows = [{"id": f"{t}-{i}", "type": t} for t in ("ret_edit1", "ret_insert1", "ret_insert2") for i in range(50)]
+    s60, s100, s150 = (nested_subset_ids(rows, n) for n in (60, 100, 150))
+    assert s60 < s100 < s150 and len(s100) == 100 and s150 == {r["id"] for r in rows}
+    assert per_task_counts(100, ["ret_insert2", "ret_edit1", "ret_insert1"]) == {"ret_edit1": 34, "ret_insert1": 33, "ret_insert2": 33}
+    # the 60 is the original fixed_subset draw (Random(0).sample(ids, 20) per task)
+    import random
+
+    old = set()
+    for t in ("ret_edit1", "ret_insert1", "ret_insert2"):
+        ids = sorted(r["id"] for r in rows if r["type"] == t)
+        old |= set(random.Random(0).sample(ids, 20))
+    assert s60 == old
+    assert nested_subset_ids(rows, 100) == s100  # deterministic

@@ -44,6 +44,7 @@ from mlx_vlm.models.qwen2.duoattention.multipolicy import (  # noqa: E402
 )
 from mlx_vlm.models.qwen2.duoattention.prefill import chunked_prefill  # noqa: E402
 from mlx_vlm.prompt_utils import apply_chat_template  # noqa: E402
+from videoqa.subsets import nested_subset_ids  # noqa: E402
 from mlx_vlm.utils import prepare_inputs  # noqa: E402
 
 from videoqa.frames import sample_frames  # noqa: E402
@@ -120,7 +121,13 @@ def answer_assignment(model, processor, frames, row, mp):
 
 SIG_KEYS = ("model", "assignment", "sparsity", "gates", "duo_heads", "sink_size", "recent_size", "pooled_p",
             "pool_razor", "pool_rope", "pool_bias", "chunk_size", "frames", "subset", "subset_ord", "limit",
-            "tasks", "tries", "split", "force_needles", "lengths", "samples")  # fmt: skip
+            "tasks", "tries", "split", "force_needles", "lengths", "samples", "exclude_subset")  # fmt: skip
+
+
+def file_sha(path):
+    import hashlib
+
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()[:16] if path and Path(path).is_file() else None
 
 
 def run_signature(args):
@@ -236,7 +243,9 @@ def main():
     p.add_argument("--chunk-size", type=int, default=None, help="chunked pre-fill: tokens per chunk (default: whole prompt at once)")
     p.add_argument("--assignment", default=None, help="per-head multi-policy assignment JSON (videoqa.assign_multipolicy); simulated by masks, KV accounted analytically")
     p.add_argument("--subset-ord", type=int, default=None, help="fixed seeded subset of the 3 ordering tasks: N/3 per task (e.g. 30 = 10 each)")
-    p.add_argument("--subset", type=int, default=None, help="fixed seeded subset: N/n_tasks questions per task (e.g. 60 = 20 each for the 3 retrieval tasks)")
+    p.add_argument("--subset", type=int, default=None, help="nested seeded subset of N questions split evenly over the tasks "
+                   "(60 = 20 each; 100 = 34/33/33 incl. those 60; 150 = all retrieval); see videoqa/subsets.py")
+    p.add_argument("--exclude-subset", type=int, default=None, help="drop the ids of nested subset M (extension runs: --subset 100 --exclude-subset 60)")
     args = p.parse_args()
     frames_per_video = args.frames or DEFAULT_FRAMES[args.dataset]
 
@@ -246,12 +255,18 @@ def main():
     if args.subset_ord:
         rows = fixed_subset(rows, args.subset_ord // len(ORDERING))
     if args.subset:
-        n_tasks = len({r["type"] for r in rows})
-        rows = fixed_subset(rows, args.subset // n_tasks)
+        keep = nested_subset_ids(rows, args.subset)
+        rows = [r for r in rows if r["id"] in keep]
+    if args.exclude_subset:
+        if not args.subset or args.exclude_subset >= args.subset:
+            p.error("--exclude-subset M needs --subset N with N > M")
+        drop = nested_subset_ids(load_rows(args.dataset, args.split, args.tasks, args.tries), args.exclude_subset)
+        rows = [r for r in rows if r["id"] not in drop]
     if args.limit:  # same subset every run, so configs answer the same questions
         rows = random.Random(0).sample(rows, min(args.limit, len(rows)))
     args.frames = frames_per_video
     sig = run_signature(args)
+    asg_sha = file_sha(args.assignment)
     out = RESULTS_DIR / args.dataset / f"{args.name}_f{frames_per_video}.jsonl"
     out.parent.mkdir(parents=True, exist_ok=True)
     done = {(r["id"], r["try"]) for r in check_resume(out, sig)}  # resume: skip rows already answered
@@ -325,8 +340,9 @@ def main():
             }  # fmt: skip
             result.update(extra)
             result["run_sig"] = sig
-            result["run_args"] = {"frames": frames_per_video, "subset": args.subset, "subset_ord": args.subset_ord,
-                                  "limit": args.limit, "assignment": args.assignment}  # fmt: skip
+            result["run_args"] = {"frames": frames_per_video, "subset": args.subset, "exclude_subset": args.exclude_subset,
+                                  "subset_ord": args.subset_ord, "limit": args.limit, "assignment": args.assignment,
+                                  "assignment_sha": asg_sha, "model": args.model}  # fmt: skip
             f.write(json.dumps(result) + "\n")
             f.flush()
             correct += pred == row["answer"]

@@ -18,7 +18,8 @@ Job lines (`#` starts a comment):
   train NAME POLICIES [extra train args]   e.g. train exp1_3types exp1 --steps 100 --frames 16
   assign RUN BUDGET [--allowed ...]        hard assignment -> RUN/assign_B<B>.json
   swap ASSIGN_JSON GROUPING                every C head -> GROUPING (no retraining)
-  vnbench TAG ASSIGN_JSON|none [args]      60-question subset, 64 frames (or --frames N)
+  vnbench TAG ASSIGN_JSON|none [args]      60-question subset, 64 frames (or --frames N); extension runs:
+                                           --subset 100 --exclude-subset 60 (the 40 new ids of the nested 100)
   vnfull TAG ASSIGN_JSON|none [args]       all 150 VNBench retrieval questions, 64 frames
   vnord TAG ASSIGN_JSON|none [args]        VNBench ordering subset (10 per ord task), 64 frames
   niah TAG ASSIGN_JSON|none [args]         textqa NIAH 4k/8k/16k, 10 samples per (task, length)
@@ -152,12 +153,22 @@ def estimate(line):
         return (steps - done) * SPS + 180
     if kind in SPQ:
         have = rows(result_file(kind, w[1], line))
-        return max(0, COUNT[kind] - have) * SPQ[kind] + 150
+        return max(0, expected_rows(kind, line) - have) * SPQ[kind] + 150
     if kind == "profile":
         return 20 * 90 + 150
     if kind == "efficiency":
         return 6 * 70 + 120
     return 15
+
+
+def expected_rows(kind, line):
+    """Questions a job line should answer: COUNT, or N - M for
+    `--subset N [--exclude-subset M]` (nested subsets, videoqa/subsets.py)."""
+    w = shlex.split(line)
+    if kind in ("vnbench", "vnfull") and "--subset" in w:
+        n = int(w[w.index("--subset") + 1])
+        return n - (int(w[w.index("--exclude-subset") + 1]) if "--exclude-subset" in w else 0)
+    return COUNT[kind]
 
 
 def frames_of(line, default):
@@ -232,7 +243,7 @@ def do(line):
             ds = "vnbench" if kind in ("vnord", "vnfull") else kind
             cmd = [PY, "-u", "-m", "videoqa.inference", "--dataset", ds, "--model", MODEL, "--name", tag] + sub + am + extra
         wait_gpu()
-        say(f"  {tag}: {rows(res)}/{COUNT[kind]} done, ETA {dt.datetime.now() + dt.timedelta(seconds=estimate(line)):%a %H:%M}")
+        say(f"  {tag}: {rows(res)}/{expected_rows(kind, line)} done, ETA {dt.datetime.now() + dt.timedelta(seconds=estimate(line)):%a %H:%M}")
         rc = run(cmd, OUT / f"eval_{tag}.log")
         if rc != 0:
             say(f"ERROR {tag}: eval exited {rc} (see {OUT / f'eval_{tag}.log'})")
@@ -243,7 +254,7 @@ def do(line):
             key = "score" if kind == "niah" else None
             acc = sum((x["score"] if key else x["pred"] == x["gt"]) for x in r) / len(r)
             say(f"  {tag}: acc {acc:.3f} on {n}")
-        return n >= (1 if SMOKE else COUNT[kind])
+        return n >= (1 if SMOKE else expected_rows(kind, line))
     if kind == "profile":
         f = OUT / "profile_7b.jsonl"
         wait_gpu()

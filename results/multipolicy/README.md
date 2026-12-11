@@ -137,6 +137,18 @@ Both gate levels (`p_type` and `p_param` at τ_end, and `log_w_tau1`) are saved 
 - Margins p(C) − p(S) and "indifferent" (|margin| < 0.1) are computed at τ = 1 from the
   logits for every run, so they are comparable.
 
+**Nested question subsets** (`videoqa/subsets.py`). `--subset 60` keeps the original
+draw: 20 per retrieval task, the same ids as before.
+
+- `--subset 100` = those 60 + 40 more (34/33/33 per task).
+- `--subset 150` = all 150 retrieval questions.
+- Extension runs answer only the new ids: `--subset 100 --exclude-subset 60` (tag
+  `_ext100`), then `--subset 150 --exclude-subset 100` (tag `_ext150`).
+- `make_figures.py` merges base + extension files by id into 100- and 150-question
+  tables, with paired McNemar vs full on the same ids. It merges only when the ids are
+  disjoint and together equal the nested subset, and every row has the same assignment
+  sha, model and frames; otherwise it skips or raises.
+
 **Run safety.** Each run stores a config hash in `config.json` and in the checkpoint
 metadata. The hash covers policies, steps, frames, lr, λ, λ2, the τ schedule, seed, the
 text-length args, the model, and the init file's bytes.

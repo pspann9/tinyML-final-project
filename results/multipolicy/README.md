@@ -164,11 +164,25 @@ text-length args, the model, and the init file's bytes.
 - `textqa/inference.py --assignment J` does NIAH generation with a per-layer cache: the
   prefill stores the full KV plus the compensation tokens, and each decode step applies
   dense per-policy masks.
-- **C's cache is simulated.** Accuracy runs use masks over a full cache, and C's memory
-  is analytic. Measured latency and peak memory (`videoqa/inference_efficiency.py`)
-  exist only for full attention and R/S DuoAttention (the real DuoKVCache). A real C
-  cache would be small: after prefill, append the F summary K/V once to the streaming
-  heads' cache, with the ln(n) bias in the decode mask.
+- **C in accuracy runs is simulated.** Accuracy runs simulate C with masks over a full
+  cache (single-pass prefill), and their KV is analytic.
+- **A real bounded cache exists for efficiency** (`multipolicy_forward(...,
+  cache=[{"bounded": True}, ...])`, commit 0d9e7e7). After prefill:
+  - R heads keep every token;
+  - S/C heads keep the sinks plus their last W − 1 tokens;
+  - C heads also get their F summaries (K, V, ln n bias), appended once.
+
+  Decode then runs fused SDPA per policy group. A test checks that its hidden states
+  match the mask simulation over prefill + decode, and that its bytes equal the analytic
+  count. `videoqa/inference_efficiency.py` measures:
+  - full attention (native cache);
+  - DuoAttention (`--duo-assignment`, the native DuoKVCache; R/S256 only);
+  - any assignment (`--assignment`, the bounded cache; single-pass prefill only).
+- **Eval resume safety.** Every result row stores `run_sig`, a hash of the eval
+  arguments, the model and the assignment/gates file bytes. Resuming into a file with
+  any other signature (or legacy rows without one) is refused. The runner never skips
+  an eval by counting rows; the eval itself returns at once when all questions are done
+  with the same signature.
 - Old DuoAttention results are put on the same axis with
   `python -m videoqa.assign_multipolicy --sparsity-to-budget 0.75 0.5` (actual token
   counts). For example, s0.75 gives B = 0.269 and s0.5 gives B = 0.513 at 64 frames.
@@ -284,8 +298,24 @@ export RUN_ROOT=/Users/parker/tinyML-final-project-run
   (the shared `busy()` pattern) and free memory is at least 20%. Jobs run under `nice -n 10`.
 - **Resuming.** Every job resumes: training from its checkpoint, evals from their jsonl.
 
+**Launch (LaunchAgent, survives the session ending and idling).**
+`scripts/install_multipolicy_launchagent.sh` writes and loads
+`~/Library/LaunchAgents/com.tinyml.multipolicy-queue.plist`. It runs
+`scripts/multipolicy_launchd.sh` from `$RUN_ROOT`, which:
+
+- holds a lock dir with a pid check;
+- runs the runner under `caffeinate -i`;
+- is rerun by launchd at login and 5 min after an error exit;
+- removes the plist once `queue.txt` has no jobs left.
+
+The runner writes a `HEARTBEAT` line every 5 min to
+`$RUN_ROOT/results/multipolicy/runner.log`, and every error goes there with the
+prefix `ERROR`.
+
 ```
-RUN_ROOT=/Users/parker/tinyML-final-project-run nohup python3 $RUN_ROOT/scripts/multipolicy_runner.py \
+RUN_ROOT=/Users/parker/tinyML-final-project-run bash $RUN_ROOT/scripts/install_multipolicy_launchagent.sh
+# without launchd:
+RUN_ROOT=/Users/parker/tinyML-final-project-run nohup caffeinate -i python3 $RUN_ROOT/scripts/multipolicy_runner.py \
     >> $RUN_ROOT/results/multipolicy/runner.log 2>&1 &
 RUN_ROOT=... SPS=<s/step> python3 $RUN_ROOT/scripts/multipolicy_runner.py plan   # ETAs
 ```

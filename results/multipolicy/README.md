@@ -95,11 +95,18 @@ text gates (`runs/7b_lam0.5`) and video gates (`runs/7b_vnbench_f32_lam0.5`):
   reordered heads. The two gate sets correlate at r = 0.72.
 - p_R = clip(mean, 0.05, 0.95). S and C split the rest equally; C's options are uniform.
 
-**Data.** Alternating video and text samples, 50/50:
+**Data.** Alternating video and text samples, 50/50 (text:video = 1:1 by step):
 
 - even steps: VNBench train-split needle videos at 16 frames, from the existing
-  `videoqa/train_gates.py` generator;
-- odd steps: text multi-passkey samples, 1–4k tokens, from `duoattention/data.py`.
+  `videoqa/train_gates.py` generator. That is 16 × 196 + 1 video tokens plus about 90
+  text tokens, roughly 3.2k tokens in total.
+- odd steps: text multi-passkey samples from `duoattention/data.py`:
+  - 10 passkeys of 32 words each. Prompts, needles and Q/A add about 1.5k tokens to the
+    haystack, and the about 770 Q/A tokens are distilled.
+  - The haystack range is `--text-context-min 1024 --text-context-max 6144`, which gives
+    20 lengths from 2,582 to 5,860 total tokens (mean 4.8k), cycled.
+  - The old default (1024–4096) gave 2.6k–3.8k (mean 3.5k). The range 2048–8192 would
+    give 3.6k–7.9k (mean 6.3k), heavier than the video samples.
 
 The VNBench split is by haystack: train uses the MSRVTT and ActivityNet haystacks (100
 haystacks, 900 questions); test uses the NExT-QA haystacks (50). The training script
@@ -137,6 +144,24 @@ grouping g (no retraining).
   `python -m videoqa.assign_multipolicy --sparsity-to-budget 0.75 0.5` (actual token
   counts). For example, s0.75 gives B = 0.269 and s0.5 gives B = 0.513 at 64 frames.
   New runs at B = 0.25 therefore use about 7% less KV than old s0.75.
+
+**Validity checks built in:**
+
+- **Init-only baseline** (`init_meangates`):
+  - Same hardening (R+S, B = 0.25) applied to the untrained mean gates
+    (`assign_multipolicy --from-init`). This separates the effect of training from the
+    effect of averaging the two old gate sets.
+  - The mean gates have 22 heads tied at p_R = 0.95 after clipping. All 22 fall inside
+    the 25 R heads at B = 0.25, so the ties don't matter.
+- **Init drift.** Every 10 steps the training log records:
+  - the mean |Δp_R| from init (τ = 1, i.e. pure logit change);
+  - how many heads entered or left the B = 0.25 R set versus init.
+- **S/C stability.**
+  - Probs are also saved after step 50 (`probs_step50.json`).
+  - Each assignment json has `stability`: S↔C flips and R changes between the step-50
+    and final assignments at the same budget.
+  - Each json also has `margin_C_minus_S` per head. Heads with |margin| < 0.1 count as
+    indifferent: an x in Fig. 3, and counted in `tables.md`.
 
 ## Experiments
 

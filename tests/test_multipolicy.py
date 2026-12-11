@@ -356,3 +356,31 @@ def multipolicy_forward_(lm, ids, w, pols, comp, **kw):
     from mlx_vlm.models.qwen2.duoattention.multipolicy import multipolicy_forward
 
     return multipolicy_forward(lm, ids, w, pols, comp, sink=SINK, **kw)
+
+
+@pytest.mark.parametrize("hard", [True, False])
+def test_decode_with_cache_matches_prefill(hard):
+    """Prefill L-3 tokens with a cache, decode 3 one at a time: same hidden
+    states as a prefill of all L tokens (segments all inside the prompt)."""
+    from mlx_vlm.models.qwen2.language import LanguageModel
+
+    mx.random.seed(1)
+    lm = LanguageModel(config(6, 3, 8, layers=2))
+    mx.eval(lm.parameters())
+    ids = mx.random.randint(0, 100, (1, L))
+    pols = parse_policies("R,S10,C10:frame,C10:global")
+    if hard:
+        w = assignment_weights([["R", "S10", "C10:frame"], ["C10:global", "C10:frame", "S10"]], pols)
+    else:
+        spec = GateSpec(pols)
+        p = spec.init(2, 3, mx.full((2, 3), 0.5))
+        w = spec.weights({k: v + mx.random.normal(v.shape) for k, v in p.items()}, 0.5)
+    P = L - 3
+    full = multipolicy_forward_(lm, ids, w, pols, build_comp_spec(SPANS, L, pols, SINK), hard=hard, checkpoint=False)
+    cache = [{} for _ in lm.layers]
+    comp = build_comp_spec(SPANS, P, pols, SINK)
+    outs = [multipolicy_forward_(lm, ids[:, :P], w, pols, comp, hard=hard, checkpoint=False, cache=cache)]
+    for t in range(P, L):
+        outs.append(multipolicy_forward_(lm, ids[:, t : t + 1], w, pols, comp, hard=hard, checkpoint=False, cache=cache))
+    got = mx.concatenate(outs, axis=1)
+    assert mx.allclose(got, full, atol=1e-4).item()

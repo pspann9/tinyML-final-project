@@ -364,21 +364,36 @@ def multipolicy_attention(
     sink: int = SINK,
     hard: bool = False,
     block_size: int = 512,
+    cache: Optional[dict] = None,
 ) -> mx.array:
     """Self-attention of one layer where KV head h mixes the policies with
     weights[h] (shape (Hkv, P)). hard=True: weights are one-hot (eval); each
-    branch is then computed only on the heads that use it."""
+    branch is then computed only on the heads that use it.
+
+    cache: optional dict for generation. The first call (prefill) stores the
+    full post-RoPE keys/values and the compensation tokens; later calls
+    (decode, one token at a time) attend per policy with dense masks over
+    the stored keys (mask simulation: the analytic KV is what a real cache
+    would keep). Compensation tokens are fixed after prefill."""
     if getattr(attn, "is_reordered", False):
         raise ValueError("multipolicy_attention needs the original head order")
     B, L, _ = x.shape
+    offset = cache.get("offset", 0) if cache is not None else 0
     queries, keys, values = attn.q_proj(x), attn.k_proj(x), attn.v_proj(x)
     queries = queries.reshape(B, L, attn.n_heads, -1).transpose(0, 2, 1, 3)
     keys = keys.reshape(B, L, attn.n_kv_heads, -1).transpose(0, 2, 1, 3)
     values = values.reshape(B, L, attn.n_kv_heads, -1).transpose(0, 2, 1, 3)
-    queries = attn.rope(queries)
-    keys = attn.rope(keys)
+    queries = attn.rope(queries, offset=offset)
+    keys = attn.rope(keys, offset=offset)
     G = attn.n_heads // attn.n_kv_heads
     Hkv = attn.n_kv_heads
+    if offset:
+        out = _decode_attention(attn, queries, keys, values, weights, policies, comp, sink, cache)
+        return attn.o_proj(out.transpose(0, 2, 1, 3).reshape(B, L, -1))
+    if cache is not None:
+        cache["k"], cache["v"], cache["offset"] = keys, values, L
+        if comp is not None and comp.n_extra:
+            cache["ck"], cache["cv"] = compensation_kv(keys, values, comp)
 
     r_idx = [i for i, p in enumerate(policies) if p.kind == "R"]
     l_idx = [i for i, p in enumerate(policies) if p.kind != "R"]
@@ -387,7 +402,10 @@ def multipolicy_attention(
     def local(q, k, v, w):
         ck = cv = None
         if comp is not None and comp.n_extra:
-            ck, cv = compensation_kv(k, v, comp)
+            if cache is not None and q.shape[1] == attn.n_heads:
+                ck, cv = cache["ck"], cache["cv"]
+            else:
+                ck, cv = compensation_kv(k, v, comp)
         return mixed_local_attention(q, k, v, attn.scale, sink, windows, w, ck, cv, comp, block_size)
 
     def full(q, k, v):
@@ -422,6 +440,45 @@ def multipolicy_attention(
     return attn.o_proj(output)
 
 
+def _decode_attention(attn, queries, keys, values, weights, policies, comp, sink, cache):
+    """Generation steps after prefill: dense per-policy masks over the cache."""
+    B, H, L, D = queries.shape
+    Hkv = keys.shape[1]
+    G = H // Hkv
+    offset = cache["offset"]
+    K = mx.concatenate([cache["k"], keys], axis=2)
+    V = mx.concatenate([cache["v"], values], axis=2)
+    cache["k"], cache["v"], cache["offset"] = K, V, offset + L
+    q = queries.reshape(B, Hkv, G, L, D).astype(mx.float32) * attn.scale
+    s = q @ K.astype(mx.float32)[:, :, None].swapaxes(-1, -2)  # (B, Hkv, G, L, Kt)
+    q_pos = mx.arange(offset, offset + L)[:, None]
+    k_pos = mx.arange(K.shape[2])[None]
+    causal = k_pos <= q_pos
+    has_comp = comp is not None and comp.n_extra and "ck" in cache
+    if has_comp:
+        s_ext = q @ cache["ck"][:, :, None].swapaxes(-1, -2) + comp.bias
+        vis = comp.visible_from[None] <= q_pos
+        vals = mx.concatenate([V.astype(mx.float32), cache["cv"]], axis=2)[:, :, None]
+    else:
+        vals = V.astype(mx.float32)[:, :, None]
+    out = 0.0
+    local_i = 0
+    for i, p in enumerate(policies):
+        if p.kind == "R":
+            m = causal
+        else:
+            m = causal & ((k_pos < sink) | (q_pos - k_pos < p.window))
+        si = mx.where(m, s, -mx.inf)
+        if has_comp:
+            ext = vis & (comp.member[local_i] > 0)[None]
+            si = mx.concatenate([si, mx.where(ext, s_ext, -mx.inf)], axis=-1)
+        if p.kind != "R":
+            local_i += 1
+        w = weights[:, i].astype(mx.float32).reshape(1, Hkv, 1, 1, 1)
+        out = out + w * (mx.softmax(si, axis=-1) @ vals)
+    return out.reshape(B, H, L, D).astype(queries.dtype)
+
+
 def multipolicy_forward(
     lm,
     ids,
@@ -432,20 +489,22 @@ def multipolicy_forward(
     sink: int = SINK,
     checkpoint: bool = True,
     hard: bool = False,
+    cache: Optional[list] = None,
 ) -> mx.array:
     """Final hidden states (after the norm) with per-layer policy weights
-    (num_layers, Hkv, P). Mirrors gates.gated_forward."""
+    (num_layers, Hkv, P). Mirrors gates.gated_forward. cache: a list of one
+    dict per layer (start with [{} for _ in layers]) for generation."""
     m = lm.model
     h = input_embeddings if input_embeddings is not None else m.embed_tokens(ids)
     for li, layer in enumerate(m.layers):
 
-        def block(h, w, layer=layer):
+        def block(h, w, layer=layer, c=None if cache is None else cache[li]):
             x = layer.input_layernorm(h)
-            h = h + multipolicy_attention(layer.self_attn, x, w, policies, comp, sink, hard)
+            h = h + multipolicy_attention(layer.self_attn, x, w, policies, comp, sink, hard, cache=c)
             return h + layer.mlp(layer.post_attention_layernorm(h))
 
         w = weights[li]
-        h = mx.checkpoint(block)(h, w) if checkpoint else block(h, w)
+        h = mx.checkpoint(block)(h, w) if checkpoint and cache is None else block(h, w)
         if not checkpoint:
             mx.eval(h)  # eval: keep the graph per layer small
     return m.norm(h)

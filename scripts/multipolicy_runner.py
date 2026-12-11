@@ -40,7 +40,9 @@ import re
 import shlex
 import subprocess
 import sys
+import threading
 import time
+import traceback
 from pathlib import Path
 
 # Worktree the jobs run from (code, data symlinks, results): $RUN_ROOT, else
@@ -68,6 +70,18 @@ ENV = dict(os.environ, PYTHONPATH=str(P / "mlx_vlm"), HF_HUB_OFFLINE="1")
 
 def say(msg):
     print(f"[{dt.datetime.now():%m-%d %H:%M:%S}] {msg}", flush=True)
+
+
+CURRENT = {"job": None, "since": time.time()}
+
+
+def heartbeat(every=300):
+    """A timestamped line every `every` seconds, whatever the runner is doing."""
+    while True:
+        time.sleep(every)
+        job = CURRENT["job"] or "idle/waiting"
+        say(f"HEARTBEAT job={job} running {int(time.time() - CURRENT['since']) // 60} min, "
+            f"free mem {free_pct()}%, pause={PAUSE.exists()}")
 
 
 def busy():
@@ -257,10 +271,11 @@ def main():
         try:
             os.kill(int(lock.read_text()), 0)
             say(f"runner already running (pid {lock.read_text()})")
-            return
+            return 3
         except (ProcessLookupError, ValueError):
             pass
     lock.write_text(str(os.getpid()))
+    threading.Thread(target=heartbeat, daemon=True).start()
     tries = {}
     try:
         plan()
@@ -268,13 +283,15 @@ def main():
             q = jobs()
             if not q:
                 say("QUEUE EMPTY")
-                return
+                return 0
             if PAUSE.exists():
                 wait_gpu()
                 continue
             line = q[0]
+            CURRENT.update(job=line, since=time.time())
             say(f"START {line} (ETA {dt.datetime.now() + dt.timedelta(seconds=estimate(line)):%a %H:%M})")
             ok = do(line)
+            CURRENT.update(job=None, since=time.time())
             if ok:
                 say(f"DONE {line}")
                 remove_line(line, "queue_done.txt")
@@ -283,8 +300,9 @@ def main():
                 say(f"STOPPED {line} (paused; stays in the queue)")
             else:
                 tries[line] = tries.get(line, 0) + 1
-                say(f"FAILED {line} (try {tries[line]}/3)")
+                say(f"ERROR job failed: {line} (try {tries[line]}/3; see its log)")
                 if tries[line] >= 3:
+                    say(f"ERROR giving up on {line} (moved to queue_failed.txt)")
                     remove_line(line, "queue_failed.txt")
                 else:
                     time.sleep(60)
@@ -296,4 +314,9 @@ if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "plan":
         plan()
     else:
-        main()
+        try:
+            sys.exit(main() or 0)
+        except Exception:
+            for l in traceback.format_exc().splitlines():
+                say(f"ERROR {l}")
+            sys.exit(1)

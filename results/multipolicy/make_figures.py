@@ -29,7 +29,7 @@ MP = R / "multipolicy"
 FIG = MP / "figures"
 FULL_VN = R / "vnbench/videog_v1_7b_full_f64.jsonl"
 FULL_NIAH = R / "niah/7b_full.jsonl"
-COLORS = {"full": "#191919", "duo": "#f47230", "exp1": "#00b894", "exp2": "#008a17", "old": "#ee7fac", "oldtext": "#6a4ce2",
+COLORS = {"full": "#191919", "duo": "#f47230", "exp1": "#00b894", "exp2": "#008a17", "old": "#ee7fac", "oldtext": "#6a4ce2", "init": "#999999",
           "R": "#257de0", "S": "#f47230", "C": "#00b894", "swap": "#f2a600"}  # fmt: skip
 TEXT2, GRID = "#666666", "#e6e6e6"
 KV_BYTES_PER_TOKEN_HEAD = 2 * 128 * 2  # K and V, head_dim 128, fp16 (7B)
@@ -91,6 +91,8 @@ def style(ax):
 
 
 def method_of(name):
+    if name.startswith("init_meangates"):
+        return "init"
     if name.startswith("mp_exp2"):
         return "exp2"
     if name.startswith("mp_exp1") and "swapC" in name:
@@ -114,8 +116,8 @@ def main():
     configs = {}  # label -> dict(rows by id, method, frames, kv_fraction)
     if full60:
         configs["full (7B, f64)"] = dict(rows=full60, method="full", frames=64, kv=1.0)
-    for f in sorted(R.glob("vnbench/mp_*_f*.jsonl")):
-        m = re.match(r"(mp_.+)_f(\d+)\.jsonl", f.name)
+    for f in sorted(R.glob("vnbench/mp_*_f*.jsonl")) + sorted(R.glob("vnbench/init_meangates_*_f*.jsonl")):
+        m = re.match(r"(.+)_f(\d+)\.jsonl", f.name)
         name, frames = m.group(1), int(m.group(2))
         rows = {r["id"]: r for r in load(f) if r["id"] in ids60}
         if not rows or method_of(name) is None:
@@ -149,7 +151,7 @@ def main():
             n, x, y, p = mcnemar(cc, full_c)
             vs_full = f"{x}/{y}, p={p:.3g}"
         vs_duo = ""
-        if c["method"] in ("exp1", "exp2", "swap"):
+        if c["method"] in ("exp1", "exp2", "swap", "init"):
             b = re.search(r"_B([0-9.]+)", c.get("name", ""))
             twin = f"mp_duo_retrain_B{b.group(1)} (f{c['frames']})" if b else None
             if twin in configs:
@@ -172,7 +174,7 @@ def main():
     # ---------------- Fig 1: accuracy vs KV budget (64 frames)
     if plt and configs:
         fig, ax = plt.subplots(figsize=(6.5, 4.2))
-        for meth, lab in (("duo", "DuoAttention retrained (R/S)"), ("exp1", "Exp1 (R/S/C-frame)"), ("exp2", "Exp2 (R/S/C, W x granularity)"), ("old", "DuoAttention, original video gates"), ("oldtext", "DuoAttention, original text gates")):
+        for meth, lab in (("duo", "DuoAttention retrained (R/S)"), ("exp1", "Exp1 (R/S/C-frame)"), ("exp2", "Exp2 (R/S/C, W x granularity)"), ("old", "DuoAttention, original video gates"), ("oldtext", "DuoAttention, original text gates"), ("init", "init only: mean of old gates, no training")):
             pts = sorted((c["kv"], acc(by_id(c["rows"].values()))) for c in configs.values() if c["method"] == meth and c["frames"] == 64)
             if pts:
                 ax.plot(*zip(*pts), "-o", color=COLORS[meth], lw=2, ms=7, mec="white", mew=1.5, label=lab)
@@ -236,7 +238,13 @@ def main():
         ax.imshow(grid, cmap=ListedColormap([COLORS["R"], COLORS["S"], COLORS["C"]]), vmin=0, vmax=2, aspect="auto")
         ax.set_yticks(range(nh))
         ax.set_ylabel("KV head", color=TEXT2)
-        ax.set_title(f"{run}: learned type at B=0.25 (blue R, orange S, green C); counts {a.get('type_counts')}", fontsize=10, loc="left")
+        ax.set_title(f"{run}: learned type at B=0.25 (blue R, orange S, green C; x = indifferent, |p(C)-p(S)| < 0.1); counts {a.get('type_counts')}", fontsize=10, loc="left")
+        if "C" in types and "S" in types:
+            mg = pt[..., types.index("C")] - pt[..., types.index("S")]
+            for l in range(nl):
+                for h in range(nh):
+                    if names[l][h][0] != "R" and abs(mg[l, h]) < 0.1:
+                        ax.text(l, h, "x", ha="center", va="center", fontsize=8, color="white")
         if "C" in types and "S" in types:
             margin = (pt[..., types.index("C")] - pt[..., types.index("S")]).T
             im = axes[1].imshow(margin, cmap="PuOr", vmin=-1, vmax=1, aspect="auto")
@@ -258,11 +266,14 @@ def main():
         fig.savefig(FIG / f"fig3_heads_{run}.png", dpi=150)
         plt.close(fig)
         out += [f"## Learned heads: {run} B=0.25", "", f"type counts {a.get('type_counts')}, kv fraction {a['kv_fraction']:.4f}", ""]
+        if a.get("stability"):
+            st = a["stability"]
+            out += [f"stability vs {st['compared_to']}: {st['s_c_flips']} S<->C flips, {st['r_changes']} R changes, {st['same']}/{st['total']} unchanged", ""]
         if "C" in types and "S" in types:
             m = (pt[..., types.index("C")] - pt[..., types.index("S")])
             nonr = np.array([[n[0] != "R" for n in row] for row in names])
             mm = m[nonr]
-            out += [f"non-R heads: margin p(C)-p(S) > 0.5: {(mm > 0.5).sum()}, < -0.5: {(mm < -0.5).sum()}, |margin| < 0.1: {(abs(mm) < 0.1).sum()} of {len(mm)}", ""]
+            out += [f"non-R heads: margin p(C)-p(S) > 0.5: {(mm > 0.5).sum()}, < -0.5: {(mm < -0.5).sum()}, indifferent (|margin| < 0.1): {(abs(mm) < 0.1).sum()} of {len(mm)}", ""]
 
     # ---------------- NIAH by length
     full_n = load(FULL_NIAH)

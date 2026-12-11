@@ -32,6 +32,11 @@ from videoqa.vnbench.dataset import haystack_id, load_vnbench
 
 from mlx_vlm import load  # noqa: E402
 from mlx_vlm.models.qwen2.duoattention import train as T  # noqa: E402
+from mlx_vlm.models.qwen2.duoattention.data import (  # noqa: E402
+    IGNORE_INDEX,
+    MultiplePasskeyRetrievalDataset,
+    load_haystack,
+)
 from mlx_vlm.models.qwen2.duoattention.loss import distill_loss  # noqa: E402
 from mlx_vlm.models.qwen2.duoattention.multipolicy import (  # noqa: E402
     DUO_POLICIES,
@@ -40,6 +45,7 @@ from mlx_vlm.models.qwen2.duoattention.multipolicy import (  # noqa: E402
     FLAT5_POLICIES,
     GateSpec,
     comp_spec_for_ids,
+    hard_assignment,
     expected_memory,
     local_memory,
     multipolicy_forward,
@@ -73,6 +79,45 @@ def load_ckpt(path, optimizer):
     opt = [(k[len("optimizer."):], v) for k, v in arrays.items() if k.startswith("optimizer.")]
     optimizer.state = tree_unflatten(opt)
     return params, int(meta["step"])
+
+
+def text_samples(processor, context_min, context_max):
+    """Passkey samples as duoattention/train.py's text_samples, with a chosen
+    haystack length range. Total prompt length = haystack + ~1.5k tokens of
+    prompts, needles and the 10 Q/A pairs (distilled: ~770 tokens)."""
+    ds = MultiplePasskeyRetrievalDataset(
+        load_haystack(T.DATA_DIR / "PaulGrahamEssays.jsonl"), processor.tokenizer,
+        context_length_min=context_min, context_length_max=context_max,
+        depth_ratio_num_intervals=20, min_depth_ratio=0.0, max_depth_ratio=1.0, seed=0,
+    )  # fmt: skip
+    drawn = 0
+
+    def sample(step):
+        nonlocal drawn
+        while drawn < step:  # same passkeys on resume as in a straight run
+            ds[drawn % len(ds)]
+            drawn += 1
+        s = ds[step % len(ds)]
+        drawn = step + 1
+        return s["input_ids"][None], None, (s["labels"] != IGNORE_INDEX).sum().item()
+
+    return sample
+
+
+def r_set(spec, params, tau, budget):
+    """(layer, head) pairs that get R at `budget` (64-frame costs)."""
+    p_type, p_param = spec.probs(params, tau)
+    names, _ = hard_assignment(spec, p_type.tolist(), {t: v.tolist() for t, v in p_param.items()}, budget)
+    return {(l, h) for l, row in enumerate(names) for h, n in enumerate(row) if n == "R"}
+
+
+def save_probs(path, spec, params, tau):
+    p_type, p_param = spec.probs(params, tau)
+    Path(path).write_text(json.dumps({
+        "tau": tau, "policies": [p.name for p in spec.policies], "types": spec.types,
+        "options": {t: [spec.policies[i].name for i in idx] for t, idx in spec.options.items()},
+        "p_type": p_type.tolist(), "p_param": {t: v.tolist() for t, v in p_param.items()},
+    }))  # fmt: skip
 
 
 def check_split_disjoint(rows):
@@ -133,13 +178,16 @@ def train(args):
     lm = model.language_model
     nl, n_kv = len(lm.layers), lm.layers[0].self_attn.n_kv_heads
     video = tg.video_samples(rows, args.frames, seed=args.seed)(model, processor)
-    text = T.text_samples(model, processor)
+    text = text_samples(processor, args.text_context_min, args.text_context_max)
     vtok = model.config.video_token_index
 
     costs = policy_costs(policies)
     log(f"policies {[p.name for p in policies]} cost/cost_R {[round(c, 4) for c in costs.tolist()]}")
     init = mx.load(args.init_gates) if args.init_gates else None
     params = spec.init(nl, n_kv, init)
+    params0 = {k: mx.array(v) for k, v in params.items()}
+    r_idx = spec.types.index("R") if "R" in spec.types else None
+    r0 = r_set(spec, params0, 1.0, 0.25) if r_idx is not None else set()
     optimizer = optim.AdamW(learning_rate=args.lr, weight_decay=0.0, bias_correction=True)
     start = 0
     if args.resume and ckpt.exists():
@@ -179,7 +227,15 @@ def train(args):
             f"| {json.dumps(summ)} | {time.time() - t0:.1f}s peak {mx.get_peak_memory() / 2**30:.2f}GiB"
         )
         if step % 10 == 0 or step == args.steps - 1:
-            log(f"step {step}: argmax type counts {summ['type_argmax']} (of {nl * n_kv} KV heads)")
+            extra = ""
+            if r_idx is not None:
+                dp = mx.abs(spec.probs(params, 1.0)[0][..., r_idx] - spec.probs(params0, 1.0)[0][..., r_idx]).mean().item()
+                rn = r_set(spec, params, tau, 0.25)
+                extra = (f"; mean |dp_R| from init (tau=1) {dp:.4f}; R heads at B=0.25: {len(rn)}, "
+                         f"{len(rn - r0)} new / {len(r0 - rn)} dropped vs init")
+            log(f"step {step}: argmax type counts {summ['type_argmax']} (of {nl * n_kv} KV heads){extra}")
+        if step + 1 in args.save_probs_at:
+            save_probs(run_dir / f"probs_step{step + 1}.json", spec, params, tau)
         if step % 5 == 0 or step == args.steps - 1:
             p_type, p_param = spec.probs(params, tau)
             with open(hist_path, "a") as f:
@@ -190,13 +246,8 @@ def train(args):
 
     save_ckpt(ckpt, params, optimizer, args.steps)
     mx.save_safetensors(str(run_dir / "gates_final.safetensors"), params)
-    p_type, p_param = spec.probs(params, args.tau_end)
     np.save(run_dir / "weights.npy", np.array(spec.weights(params, args.tau_end).tolist(), np.float32))
-    (run_dir / "probs.json").write_text(json.dumps({
-        "tau": args.tau_end, "policies": [p.name for p in policies], "types": spec.types,
-        "options": config["options"], "p_type": p_type.tolist(),
-        "p_param": {t: v.tolist() for t, v in p_param.items()},
-    }))
+    save_probs(run_dir / "probs.json", spec, params, args.tau_end)
     log(f"done: {json.dumps(gate_summary(spec, params, args.tau_end))}")
 
 
@@ -217,6 +268,9 @@ def build_parser():
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--save-every", type=int, default=5)
     p.add_argument("--resume", action="store_true")
+    p.add_argument("--text-context-min", type=int, default=1024, help="passkey haystack tokens (total prompt ~ +1.5k)")
+    p.add_argument("--text-context-max", type=int, default=6144)
+    p.add_argument("--save-probs-at", type=int, nargs="*", default=[50], help="also save probs_step<N>.json after step N")
     p.add_argument("--bench", action="store_true", help="benchmark mode: longest prompts (see scripts/bench_multipolicy.sh)")
     return p
 

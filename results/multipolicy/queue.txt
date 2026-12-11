@@ -1,7 +1,7 @@
 # Multi-policy queue (read top to bottom by scripts/multipolicy_runner.py; edit freely).
 # Exp1 = R / S256 / C256:frame (type gate only). duo = R / S256.
-train exp1_3types exp1 --steps 100 --frames 16 --reg-weight 0.5 --lr 0.1
-train duo_retrain duo --steps 100 --frames 16 --reg-weight 0.5 --lr 0.1
+train exp1_3types exp1 --steps 100 --frames 16 --reg-weight 0.5 --lr 0.1 --text-context-min 1024 --text-context-max 6144
+train duo_retrain duo --steps 100 --frames 16 --reg-weight 0.5 --lr 0.1 --text-context-min 1024 --text-context-max 6144
 assign exp1_3types 0.25
 assign duo_retrain 0.25
 assign exp1_3types 0.5
@@ -10,6 +10,7 @@ swap exp1_3types/assign_B0.25.json global
 swap exp1_3types/assign_B0.25.json 4frames
 vnbench mp_exp1_3types_B0.25 exp1_3types/assign_B0.25.json
 vnbench mp_duo_retrain_B0.25 duo_retrain/assign_B0.25.json
+vnbench init_meangates_B0.25 init_meangates/assign_B0.25.json
 vnbench mp_exp1_3types_B0.25_swapCglobal exp1_3types/assign_B0.25_swapCglobal.json
 niah mp_exp1_3types_B0.25 exp1_3types/assign_B0.25.json
 niah mp_duo_retrain_B0.25 duo_retrain/assign_B0.25.json

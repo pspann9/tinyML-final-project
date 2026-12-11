@@ -64,6 +64,35 @@ def eval_tokens(frames):
     return EVAL_TOKENS - EVAL_FRAMES * 196 + frames * 196
 
 
+def from_init(gates_path, policies, run_dir):
+    """probs.json for the untrained warm start (tau = 1), so the init-only
+    baseline goes through exactly the same hardening as the trained runs."""
+    import mlx.core as mx
+
+    pols = parse_policies(policies)
+    spec = GateSpec(pols)
+    g = mx.load(gates_path)
+    params = spec.init(g.shape[0], g.shape[1], g)
+    p_type, p_param = spec.probs(params, 1.0)
+    run_dir = Path(run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "probs.json").write_text(json.dumps({
+        "tau": 1.0, "policies": [p.name for p in pols], "types": spec.types,
+        "options": {t: [pols[i].name for i in idx] for t, idx in spec.options.items()},
+        "p_type": p_type.tolist(), "p_param": {t: v.tolist() for t, v in p_param.items()},
+        "init_gates": str(gates_path),
+    }))  # fmt: skip
+    print(f"wrote {run_dir / 'probs.json'} from {gates_path}")
+
+
+def margins(probs):
+    """Per head p(C) - p(S) from the type gate (None without both types)."""
+    t = probs["types"]
+    if "C" not in t or "S" not in t:
+        return None
+    return [[round(h[t.index("C")] - h[t.index("S")], 4) for h in row] for row in probs["p_type"]]
+
+
 def make_assignment(run_dir, budget, allowed=None, tag=None, out=None, frames=EVAL_FRAMES):
     run_dir = Path(run_dir)
     total = eval_tokens(frames)
@@ -73,6 +102,19 @@ def make_assignment(run_dir, budget, allowed=None, tag=None, out=None, frames=EV
     allowed_list = allowed.split(",") if isinstance(allowed, str) else allowed
     names, frac = hard_assignment(spec, probs["p_type"], probs["p_param"], budget, allowed_list, frames, total)
     counts, type_counts = summarize(names)
+    stability = None
+    mid = sorted(run_dir.glob("probs_step*.json"))
+    if mid:  # S<->C (and R) stability vs the earlier checkpoint
+        pm = json.loads(mid[0].read_text())
+        n2, _ = hard_assignment(spec, pm["p_type"], pm["p_param"], budget, allowed_list, frames, total)
+        pairs = [(a[0], b[0]) for ra, rb in zip(n2, names) for a, b in zip(ra, rb)]
+        stability = {
+            "compared_to": mid[0].name,
+            "s_c_flips": sum(1 for a, b in pairs if {a, b} == {"S", "C"}),
+            "r_changes": sum(1 for a, b in pairs if (a == "R") != (b == "R")),
+            "same": sum(1 for a, b in pairs if a == b),
+            "total": len(pairs),
+        }  # fmt: skip
     result = {
         "run": str(run_dir),
         "budget": budget,
@@ -89,11 +131,19 @@ def make_assignment(run_dir, budget, allowed=None, tag=None, out=None, frames=EV
         "tau": probs["tau"],
         "p_type": probs["p_type"],
         "p_param": probs["p_param"],
+        "margin_C_minus_S": margins(probs),
+        "stability": stability,
     }
     name = f"assign_B{budget:g}" + (f"_f{frames}" if frames != EVAL_FRAMES else "") + (f"_{tag}" if tag else "") + ".json"
     out = Path(out) if out else run_dir / name
     out.write_text(json.dumps(result))
-    print(f"{out}: kv fraction {frac:.4f} counts {counts} types {type_counts}")
+    m = margins(probs)
+    ind = ""
+    if m is not None:
+        flat = [x for l, row in enumerate(m) for h, x in enumerate(row) if names[l][h][0] != "R"]
+        ind = f" | non-R heads with |p(C)-p(S)| < 0.1 (indifferent): {sum(abs(x) < 0.1 for x in flat)}/{len(flat)}"
+    print(f"{out}: kv fraction {frac:.4f} counts {counts} types {type_counts}{ind}"
+          + (f" | vs {stability['compared_to']}: {stability['s_c_flips']} S<->C flips, {stability['r_changes']} R changes" if stability else ""))
     return out
 
 
@@ -108,7 +158,12 @@ if __name__ == "__main__":
     p.add_argument("--frames", type=int, default=EVAL_FRAMES, help="frame count whose token costs define the budget")
     p.add_argument("--sparsity-to-budget", type=float, nargs="+", default=None, metavar="S",
                    help="just print the budget B of old DuoAttention runs at these sparsities (7B, --frames)")
+    p.add_argument("--from-init", default=None, metavar="GATES", help="write <run_dir>/probs.json from untrained warm-start gates")
+    p.add_argument("--policies", default="R,S256", help="with --from-init")
     a = p.parse_args()
+    if a.from_init:
+        from_init(a.from_init, a.policies, a.run_dir)
+        raise SystemExit
     if a.sparsity_to_budget:
         from mlx_vlm.models.qwen2.duoattention.multipolicy import sparsity_to_budget
 

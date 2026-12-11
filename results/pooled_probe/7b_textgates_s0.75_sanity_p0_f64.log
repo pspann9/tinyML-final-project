@@ -1,0 +1,8 @@
+DuoAttention: 28/112 retrieval heads
+[1/6] ret_insert1 B/B acc 1.000 68.24s
+[2/6] ret_insert2 D/D acc 1.000 73.19s
+[3/6] ret_edit1 B/B acc 1.000 73.62s
+[4/6] ret_insert1 A/A acc 1.000 76.45s
+[5/6] ret_insert2 C/C acc 1.000 74.6s
+[6/6] ret_insert2 B/B acc 1.000 75.37s
+wrote /Users/parker/tinyML-final-project-pooled/results/vnbench/7b_textgates_s0.75_sanity_p0_f64.jsonl

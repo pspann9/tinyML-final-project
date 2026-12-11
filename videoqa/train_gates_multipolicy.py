@@ -16,6 +16,7 @@ Add --resume (same arguments) to continue from the last checkpoint.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import time
@@ -65,12 +66,47 @@ def tau_at(step, steps, start, end):
     return start + (end - start) * step / max(steps - 1, 1)
 
 
-def save_ckpt(path, params, optimizer, step):
+HASHED = ("policies", "steps", "frames", "lr", "reg_weight", "reg2_weight", "tau_start", "tau_end",
+          "seed", "text_context_min", "text_context_max", "model")  # fmt: skip
+
+
+def config_hash(args):
+    """Everything that defines a run's trajectory, incl. the init file's bytes."""
+    d = {k: getattr(args, k) for k in HASHED}
+    d["policies"] = [p.name for p in resolve_policies(args.policies)]
+    d["init"] = hashlib.sha256(Path(args.init_gates).read_bytes()).hexdigest() if args.init_gates else None
+    return hashlib.sha256(json.dumps(d, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def save_ckpt(path, params, optimizer, step, chash=""):
     arrays = {f"param.{k}": v for k, v in params.items()}
     arrays.update({f"optimizer.{k}": v for k, v in tree_flatten(optimizer.state)})
     tmp = Path(path).with_name("tmp_" + Path(path).name)
-    mx.save_safetensors(str(tmp), arrays, metadata={"step": str(step)})
+    mx.save_safetensors(str(tmp), arrays, metadata={"step": str(step), "config_hash": chash})
     os.replace(tmp, path)
+
+
+def ckpt_hash(path):
+    return mx.load(str(path), return_metadata=True)[1].get("config_hash", "")
+
+
+def run_state(run_dir, chash, resume):
+    """'done' if the run finished with this config hash, 'resume'/'fresh'
+    otherwise; raises SystemExit on any config mismatch (finished run or
+    checkpoint), so a changed config never silently reuses old state."""
+    run_dir = Path(run_dir)
+    cfg, ckpt = run_dir / "config.json", run_dir / "checkpoint.safetensors"
+    if (run_dir / "probs.json").exists():
+        old = json.loads(cfg.read_text()).get("config_hash") if cfg.exists() else None
+        if old == chash:
+            return "done"
+        raise SystemExit(f"{run_dir.name}: finished run has config {old}, this config is {chash}; "
+                         "refusing to overwrite (use another --run-name)")
+    if resume and ckpt.exists():
+        if ckpt_hash(ckpt) != chash:
+            raise SystemExit(f"{run_dir.name}: checkpoint config {ckpt_hash(ckpt)!r} != {chash}; refusing to resume")
+        return "resume"
+    return "fresh"
 
 
 def load_ckpt(path, optimizer):
@@ -153,6 +189,10 @@ def train(args):
     run_dir.mkdir(parents=True, exist_ok=True)
     ckpt = run_dir / "checkpoint.safetensors"
     log_path, hist_path = run_dir / "log.txt", run_dir / "gates_history.jsonl"
+    chash = config_hash(args)
+    if run_state(run_dir, chash, args.resume) == "done":
+        print(f"{args.run_name}: already finished with this config ({chash}); nothing to do")
+        return
     if not args.resume:
         log_path.write_text("")
         hist_path.write_text("")
@@ -166,6 +206,7 @@ def train(args):
     config["policy_names"] = [p.name for p in policies]
     config["types"] = spec.types
     config["options"] = {t: [policies[i].name for i in idx] for t, idx in spec.options.items()}
+    config["config_hash"] = chash
     (run_dir / "config.json").write_text(json.dumps(config, indent=1))
     log(f"run {args.run_name}: {json.dumps(config)}")
 
@@ -195,6 +236,9 @@ def train(args):
     if args.resume and ckpt.exists():
         params, start = load_ckpt(ckpt, optimizer)
         log(f"resumed from step {start}")
+        if hist_path.exists():  # drop history written after the checkpoint
+            keep = [l for l in hist_path.read_text().splitlines() if l.strip() and json.loads(l)["step"] < start]
+            hist_path.write_text("".join(k + "\n" for k in keep))
 
     for step in range(start, args.steps):
         t0 = time.time()
@@ -244,9 +288,9 @@ def train(args):
                 f.write(json.dumps({"step": step, "tau": tau, "p_type": p_type.tolist(),
                                     "p_param": {t: v.tolist() for t, v in p_param.items()}}) + "\n")
         if (step + 1) % args.save_every == 0:
-            save_ckpt(ckpt, params, optimizer, step + 1)
+            save_ckpt(ckpt, params, optimizer, step + 1, chash)
 
-    save_ckpt(ckpt, params, optimizer, args.steps)
+    save_ckpt(ckpt, params, optimizer, args.steps, chash)
     mx.save_safetensors(str(run_dir / "gates_final.safetensors"), params)
     np.save(run_dir / "weights.npy", np.array(spec.weights(params, args.tau_end).tolist(), np.float32))
     save_probs(run_dir / "probs.json", spec, params, args.tau_end)

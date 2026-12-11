@@ -131,7 +131,7 @@ def estimate(line):
         if log.exists() and (OUT / w[1] / "checkpoint.safetensors").exists():
             done = len([l for l in open(log) if re.match(r"step \d+: (video|text)", l)])
         if (OUT / w[1] / "probs.json").exists():
-            return 0
+            return 60
         return (steps - done) * SPS + 180
     if kind in SPQ:
         have = rows(result_file(kind, w[1], line))
@@ -176,15 +176,15 @@ def do(line):
     if kind == "train":
         name, pol, extra = a[0], a[1], a[2:]
         d = OUT / name
-        if (d / "probs.json").exists():
-            return True
+        # No skip here: the training script itself exits at once if the run
+        # finished with the same config hash, and refuses on a mismatch.
         cmd = [PY, "-u", "-m", "videoqa.train_gates_multipolicy", "--policies", pol, "--run-name", name,
                "--model", MODEL, "--init-gates", INIT] + extra  # fmt: skip
         if (d / "checkpoint.safetensors").exists():
             cmd.append("--resume")
         wait_gpu()
-        run(cmd, OUT / f"{name}_stdout.log")
-        ok = (d / "probs.json").exists()
+        rc = run(cmd, OUT / f"{name}_stdout.log")
+        ok = rc == 0 and (d / "probs.json").exists()
         if ok:
             say(f"  {name}: {open(d / 'log.txt').read().splitlines()[-1][:400]}")
         return ok

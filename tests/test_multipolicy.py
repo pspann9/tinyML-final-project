@@ -2,6 +2,7 @@
 on the CPU. Each branch is checked against an independent dense float32
 oracle; C(global) / C(frame) against the probe's razor / p=1 code."""
 
+import json
 import math
 
 import mlx.core as mx
@@ -442,3 +443,44 @@ def test_decode_with_cache_matches_prefill(hard, order):
         outs.append(multipolicy_forward_(lm, ids[:, t : t + 1], w, pols, comp, hard=hard, checkpoint=False, cache=cache))
     got = mx.concatenate(outs, axis=1)
     assert mx.allclose(got, full, atol=1e-4).item()
+
+
+def test_config_hash_and_resume_guard(tmp_path):
+    from videoqa import train_gates_multipolicy as M
+
+    init = tmp_path / "g.npy"
+    np.save(init, np.full((28, 4), 0.5, np.float32))
+    a = M.build_parser().parse_args(["--run-name", "x", "--init-gates", str(init)])
+    h = M.config_hash(a)
+    assert h == M.config_hash(M.build_parser().parse_args(["--run-name", "y", "--init-gates", str(init)]))
+    for flag, val in [("--lr", "0.05"), ("--steps", "60"), ("--policies", "duo"), ("--text-context-max", "4096")]:
+        b = M.build_parser().parse_args(["--run-name", "x", "--init-gates", str(init), flag, val])
+        assert M.config_hash(b) != h, flag
+    np.save(init, np.full((28, 4), 0.6, np.float32))  # init file content counts
+    assert M.config_hash(a) != h
+    h = M.config_hash(a)
+
+    run = tmp_path / "run"
+    run.mkdir()
+    assert M.run_state(run, h, resume=True) == "fresh"
+    M.save_ckpt(run / "checkpoint.safetensors", {"type": mx.zeros((2, 2))}, M.optim.AdamW(learning_rate=0.1), 5, h)
+    assert M.run_state(run, h, resume=True) == "resume"
+    with pytest.raises(SystemExit):
+        M.run_state(run, "other", resume=True)
+    (run / "probs.json").write_text("{}")
+    (run / "config.json").write_text(json.dumps({"config_hash": h}))
+    assert M.run_state(run, h, resume=False) == "done"
+    with pytest.raises(SystemExit):
+        M.run_state(run, "other", resume=False)
+
+
+def test_no_nan_when_a_summary_dominates_the_row_max():
+    """A compensation logit far above every local logit makes the S branch's
+    normaliser underflow; the clamp keeps the mix finite."""
+    q, k, v = rand_qkv()
+    pols = [Policy("S", W), Policy("C", W, "frame")]
+    comp = build_comp_spec(SPANS, L, pols, SINK)
+    comp.bias = comp.bias + 200.0
+    ck, cv = compensation_kv(k, v, comp)
+    out = mixed_local_attention(q, k, v, 0.35, SINK, [W, W], mx.full((2, 2), 0.5), ck, cv, comp, 8)
+    assert mx.all(mx.isfinite(out)).item()

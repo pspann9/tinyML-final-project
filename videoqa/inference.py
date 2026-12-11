@@ -30,6 +30,11 @@ from mlx_vlm.models.cache import cache_nbytes  # noqa: E402
 from mlx_vlm.models.qwen2.duoattention.head_selection import (  # noqa: E402
     set_duo_attention,
 )
+from mlx_vlm.models.qwen2.duoattention.pooled import (  # noqa: E402
+    FrameLayout,
+    set_pooled_branch,
+    set_pooled_frames,
+)
 from mlx_vlm.models.qwen2.duoattention.prefill import chunked_prefill  # noqa: E402
 from mlx_vlm.prompt_utils import apply_chat_template  # noqa: E402
 from mlx_vlm.utils import prepare_inputs  # noqa: E402
@@ -77,6 +82,8 @@ def answer(model, processor, frames, row, chunk_size=None):
     ids, embeds = encode(model, processor, frames, chat_prompt(model, processor, build_question(row)))
 
     lm = model.language_model
+    if getattr(lm.layers[0].self_attn, "pooled", None) is not None and lm.layers[0].self_attn.pooled.p:
+        set_pooled_frames(lm, frame_layout(model, ids))
     cache = lm.make_cache()
     hidden = chunked_prefill(lm, ids, cache, input_embeddings=embeds, chunk_size=chunk_size)
     # Only project the last position: full logits at 10k tokens would be ~3 GB.
@@ -94,6 +101,16 @@ def answer(model, processor, frames, row, chunk_size=None):
     # comparable. (Pre-fill already pruned the streaming caches to sink + recent.)
     mx.eval(lm.model(mx.array([[letter_ids[best]]]), cache=cache))
     return letters[best], option_logits.tolist(), cache_nbytes(cache), ids.shape[1]
+
+
+def frame_layout(model, ids, side=14):
+    """Where the video frames sit in the prompt: OneVision puts each frame's
+    side x side pooled grid back to back, then one image_newline token."""
+    vid = [i for i, t in enumerate(ids[0].tolist()) if t == model.config.video_token_index]
+    n_frames, extra = divmod(len(vid) - 1, side * side)
+    if extra or vid != list(range(vid[0], vid[0] + len(vid))):
+        raise ValueError(f"unexpected video token layout ({len(vid)} tokens)")
+    return FrameLayout(start=vid[0], n_frames=n_frames, side=side)
 
 
 def load_rows(dataset, split, tasks=None, tries=(0,)):
@@ -126,6 +143,9 @@ def main():
     p.add_argument("--duo-heads", default=None)
     p.add_argument("--sink-size", type=int, default=64)
     p.add_argument("--recent-size", type=int, default=256)
+    p.add_argument("--pooled-p", type=int, choices=[0, 1, 4], default=0, help="streaming heads also see each frame pooled to p tokens (0: off)")
+    p.add_argument("--pool-rope", choices=["post", "pre"], default="post", help="pool keys after RoPE, or before (re-rotated at the frame middle)")
+    p.add_argument("--pool-bias", action="store_true", help="add ln(196/p) to each pooled token's logit")
     p.add_argument("--chunk-size", type=int, default=None, help="chunked pre-fill: tokens per chunk (default: whole prompt at once)")
     args = p.parse_args()
     frames_per_video = args.frames or DEFAULT_FRAMES[args.dataset]
@@ -146,6 +166,13 @@ def main():
         sparsity=args.sparsity,
         gates_path=args.gates,
     )
+    if args.pooled_p:
+        if not duo:
+            p.error("--pooled-p needs DuoAttention (--sparsity/--gates or --duo-heads)")
+        if args.chunk_size:
+            p.error("--pooled-p needs single-pass prefill (no --chunk-size)")
+        set_pooled_branch(lm, args.pooled_p, args.pool_rope, args.pool_bias)
+        print(f"Pooled branch: p={args.pooled_p} rope={args.pool_rope} bias={args.pool_bias}")
     if duo:
         kept = sum(layer.self_attn.num_ret_heads for layer in lm.layers)
         print(f"DuoAttention: {kept}/{len(lm.layers) * lm.layers[0].self_attn.n_kv_heads} retrieval heads")

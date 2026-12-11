@@ -9,6 +9,10 @@ def streaming_attention(
     sink_size: int,
     recent_size: int,
     block_size: int = 512,
+    extra_keys: mx.array = None,
+    extra_values: mx.array = None,
+    extra_visible_from: mx.array = None,
+    extra_bias: float = 0.0,
 ) -> mx.array:
     """Attention for streaming heads: each query sees the first `sink_size`
     tokens and its own last `recent_size` tokens (itself included). Same result
@@ -49,6 +53,17 @@ def streaming_attention(
         q_pos = mx.arange(q0, q1)[:, None]
         k_pos = k_pos[None]
         mask = (q_pos >= k_pos) & ((k_pos < sinks) | (q_pos - k_pos < recent_size))
+        if extra_keys is not None:
+            k = mx.concatenate([k, extra_keys], axis=2)
+            v = mx.concatenate([v, extra_values], axis=2)
+            dtype = queries.dtype
+            base = mx.where(mask, mx.array(0.0, dtype), mx.array(-mx.inf, dtype))
+            extra = mx.where(
+                q_pos >= extra_visible_from[None],
+                mx.array(extra_bias, dtype),
+                mx.array(-mx.inf, dtype),
+            )
+            mask = mx.concatenate([base, extra], axis=1)
         outputs.append(
             mx.fast.scaled_dot_product_attention(
                 queries[..., start:stop, :], k, v, scale=scale, mask=mask

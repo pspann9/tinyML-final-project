@@ -148,6 +148,21 @@ def group_frames(grouping: str, n_frames: int) -> List[List[int]]:
     raise ValueError(f"unknown grouping {grouping!r}")
 
 
+def eval_tokens(n_frames: int) -> int:
+    """Prompt length at n_frames (video tokens + newline + ~75 text tokens)."""
+    return EVAL_TOKENS + (n_frames - EVAL_FRAMES) * TOKENS_PER_FRAME
+
+
+def sparsity_to_budget(sparsity: float, n_heads: int = 112, n_frames: int = EVAL_FRAMES,
+                       total_tokens: Optional[int] = None, window: int = 256, sink: int = SINK) -> float:
+    """KV budget B (fraction of full KV, actual token counts) of an old
+    DuoAttention run at `sparsity`: round((1-s) * n_heads) full heads, the
+    rest sink + window (same rounding as head_selection.gates_to_retrieval_heads)."""
+    total = eval_tokens(n_frames) if total_tokens is None else total_tokens
+    n_r = round((1.0 - sparsity) * n_heads)
+    return (n_r * total + (n_heads - n_r) * min(sink + window, total)) / (n_heads * total)
+
+
 def policy_costs(policies, n_frames=EVAL_FRAMES, total_tokens=EVAL_TOKENS, sink=SINK) -> mx.array:
     """cost_i / cost_R (KV tokens per head at the eval length), shape (P,)."""
     return mx.array([p.kv_tokens(n_frames, total_tokens, sink) / total_tokens for p in policies])

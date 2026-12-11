@@ -43,7 +43,9 @@ from pathlib import Path
 P = Path("/Users/parker/tinyML-final-project-multipolicy")
 PY = "/Users/parker/tinyML-final-project/mlx_vlm/.venv/bin/python"
 MODEL = str(Path.home() / "models/llava-onevision-qwen2-7b-ov-4bit")
-INIT = str(P / "mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/7b_vnbench_f32_lam0.5/gates.npy")
+# Warm start for every run: element-wise mean of the 7B text gates (runs/7b_lam0.5)
+# and video gates (runs/7b_vnbench_f32_lam0.5); both (28, 4), original head order.
+INIT = str(P / "results/multipolicy/init_gates_mean_text_video.npy")
 OUT = P / "results/multipolicy"
 QUEUE = Path(os.environ.get("MP_QUEUE", OUT / "queue.txt"))
 PAUSE = OUT / "PAUSE"

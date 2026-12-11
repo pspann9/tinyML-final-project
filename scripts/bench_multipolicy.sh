@@ -12,7 +12,7 @@ export PYTHONPATH=$P/mlx_vlm HF_HUB_OFFLINE=1
 M05=llava-hf/llava-onevision-qwen2-0.5b-ov-hf
 M7=$HOME/models/llava-onevision-qwen2-7b-ov-4bit
 G05=$P/mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/vnbench_f32_lam0.5/gates.npy
-G7=$P/mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/7b_vnbench_f32_lam0.5/gates.npy
+G7=$P/results/multipolicy/init_gates_mean_text_video.npy  # mean of 7B text and video gates
 B=$P/results/multipolicy/bench; mkdir -p $B
 say() { echo "[$(date '+%m-%d %H:%M:%S')] $*"; }
 busy() { ps -axo command | grep -Eq "^/[^ ]*Python[^ ]* .*(-m (videoqa\.inference|videoqa\.pooled_probe|textqa\.inference|videoqa\.train_gates|mlx_vlm\.models\.qwen2\.duoattention\.train|mlx_vlm\.convert)|probe_train_memory)"; }

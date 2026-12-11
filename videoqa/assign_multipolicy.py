@@ -99,14 +99,22 @@ def make_assignment(run_dir, budget, allowed=None, tag=None, out=None, frames=EV
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("run_dir", help="run folder, or with --swap-c an assignment json")
+    p.add_argument("run_dir", nargs="?", help="run folder, or with --swap-c an assignment json")
     p.add_argument("--budget", type=float, default=None, help="fraction of full KV, e.g. 0.25")
     p.add_argument("--swap-c", default=None, help="rewrite an assignment json: every C head uses this grouping")
     p.add_argument("--allowed", default=None, help="comma-separated policy subset (ablations)")
     p.add_argument("--tag", default=None, help="suffix for the output name")
     p.add_argument("--out", default=None)
     p.add_argument("--frames", type=int, default=EVAL_FRAMES, help="frame count whose token costs define the budget")
+    p.add_argument("--sparsity-to-budget", type=float, nargs="+", default=None, metavar="S",
+                   help="just print the budget B of old DuoAttention runs at these sparsities (7B, --frames)")
     a = p.parse_args()
+    if a.sparsity_to_budget:
+        from mlx_vlm.models.qwen2.duoattention.multipolicy import sparsity_to_budget
+
+        for s in a.sparsity_to_budget:
+            print(f"sparsity {s:g} -> B = {sparsity_to_budget(s, n_frames=a.frames):.4f} at {a.frames} frames")
+        raise SystemExit
     if a.swap_c:
         swap_c(a.run_dir, a.swap_c, a.out)
         raise SystemExit

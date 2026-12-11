@@ -178,6 +178,8 @@ def train(args):
             f"distill {distill.item():.4f} mem {mem.item():.4f} mem2 {mem2.item():.3f} "
             f"| {json.dumps(summ)} | {time.time() - t0:.1f}s peak {mx.get_peak_memory() / 2**30:.2f}GiB"
         )
+        if step % 10 == 0 or step == args.steps - 1:
+            log(f"step {step}: argmax type counts {summ['type_argmax']} (of {nl * n_kv} KV heads)")
         if step % 5 == 0 or step == args.steps - 1:
             p_type, p_param = spec.probs(params, tau)
             with open(hist_path, "a") as f:

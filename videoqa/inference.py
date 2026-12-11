@@ -143,7 +143,8 @@ def main():
     p.add_argument("--duo-heads", default=None)
     p.add_argument("--sink-size", type=int, default=64)
     p.add_argument("--recent-size", type=int, default=256)
-    p.add_argument("--pooled-p", type=int, choices=[0, 1, 4], default=0, help="streaming heads also see each frame pooled to p tokens (0: off)")
+    p.add_argument("--pooled-p", type=int, choices=[0, 1, 2, 4], default=0, help="streaming heads also see each frame pooled to p tokens (0: off)")
+    p.add_argument("--pool-razor", action="store_true", help="instead: one RazorAttention-style compensation token per streaming head (mean of all dropped tokens)")
     p.add_argument("--pool-rope", choices=["post", "pre"], default="post", help="pool keys after RoPE, or before (re-rotated at the frame middle)")
     p.add_argument("--pool-bias", action="store_true", help="add ln(196/p) to each pooled token's logit")
     p.add_argument("--chunk-size", type=int, default=None, help="chunked pre-fill: tokens per chunk (default: whole prompt at once)")
@@ -166,13 +167,16 @@ def main():
         sparsity=args.sparsity,
         gates_path=args.gates,
     )
+    if args.pool_razor:
+        args.pooled_p = 1
     if args.pooled_p:
         if not duo:
             p.error("--pooled-p needs DuoAttention (--sparsity/--gates or --duo-heads)")
         if args.chunk_size:
             p.error("--pooled-p needs single-pass prefill (no --chunk-size)")
-        set_pooled_branch(lm, args.pooled_p, args.pool_rope, args.pool_bias)
-        print(f"Pooled branch: p={args.pooled_p} rope={args.pool_rope} bias={args.pool_bias}")
+        mode = "razor" if args.pool_razor else "frames"
+        set_pooled_branch(lm, args.pooled_p, args.pool_rope, args.pool_bias, mode)
+        print(f"Pooled branch: mode={mode} p={args.pooled_p} rope={args.pool_rope} bias={args.pool_bias}")
     if duo:
         kept = sum(layer.self_attn.num_ret_heads for layer in lm.layers)
         print(f"DuoAttention: {kept}/{len(lm.layers) * lm.layers[0].self_attn.n_kv_heads} retrieval heads")

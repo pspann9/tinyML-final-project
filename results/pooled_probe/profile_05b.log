@@ -1,0 +1,21 @@
+[1/20] 13125896183_ret_edit1 needles [31, 32] q=39 25.1s
+[2/20] 4775972536_ret_edit1 needles [26, 27] q=39 42.6s
+[3/20] 4696626424_ret_edit1 needles [32] q=39 59.5s
+[4/20] 2667165452_ret_edit1 needles [46, 47] q=39 45.7s
+[5/20] 3711711787_ret_edit1 needles [23, 24] q=39 60.4s
+[6/20] 2542153546_ret_edit1 needles [21, 22] q=40 71.4s
+[7/20] 3501167063_ret_edit1 needles [14] q=39 96.7s
+[8/20] 13125896183_ret_insert2 needles [41, 42] q=64 69.1s
+[9/20] 4775972536_ret_insert2 needles [35, 36] q=64 59.8s
+[10/20] 4696626424_ret_insert2 needles [45] q=64 47.4s
+[11/20] 2667165452_ret_insert2 needles [14, 15] q=64 35.6s
+[12/20] 3711711787_ret_insert2 needles [50, 51] q=62 41.9s
+[13/20] 2542153546_ret_insert2 needles [19, 20] q=56 41.9s
+[14/20] 3501167063_ret_insert2 needles [32] q=60 37.5s
+[15/20] 13125896183_ret_insert1 needles [41, 42] q=43 30.6s
+[16/20] 4775972536_ret_insert1 needles [35, 36] q=42 26.7s
+[17/20] 4696626424_ret_insert1 needles [45] q=45 27.6s
+[18/20] 2667165452_ret_insert1 needles [14, 15] q=46 25.4s
+[19/20] 3711711787_ret_insert1 needles [50, 51] q=45 17.4s
+[20/20] 2542153546_ret_insert1 needles [19, 20] q=42 17.8s
+wrote /Users/parker/tinyML-final-project-pooled/results/pooled_probe/profile_05b.jsonl

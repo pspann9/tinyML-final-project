@@ -175,7 +175,8 @@ class DuoAttention(Attention):
         if n_str and self.pooled.p and self.pooled_frames is not None and L > 1:
             _, k_s_pre = blocks(keys_pre, 1)
             pooled = pooled_kv(
-                k_s, k_s_pre, v_s, self.pooled_frames, self.pooled, offset, self.rope
+                k_s, k_s_pre, v_s, self.pooled_frames, self.pooled, offset, self.rope,
+                self.sink_size, self.recent_size,
             )
             if cache is not None:
                 cache.pooled = pooled[0], pooled[1], pooled[3]

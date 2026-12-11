@@ -10,6 +10,12 @@ only once the frame is complete (query position > the frame's last token).
       rotation, so fast-rotating dimensions mostly cancel).
   pool_rope="pre":  average the keys before RoPE, then rotate the mean as if it
       sat at the frame's middle position.
+  p=2: means of the top and bottom halves of the grid.
+  mode="razor": instead of per-frame tokens, ONE compensation token per
+      streaming head (RazorAttention-style): the mean of every key/value the
+      final query cannot see (positions sink .. L - recent - 1), visible to
+      queries after the last frame. Simplification: earlier question tokens
+      see it too, though a few of its tokens are still inside their window.
   log_bias: add ln(n) to a pooled token's logit, n = tokens averaged (196/p),
       so it gets the softmax weight of the n tokens it stands in for (with
       post-RoPE pooling q.k_mean is exactly the mean of their logits).
@@ -27,9 +33,10 @@ import mlx.core as mx
 
 @dataclass
 class PooledConfig:
-    p: int = 0  # pooled tokens per frame: 0 (off), 1 or 4
+    p: int = 0  # pooled tokens per frame: 0 (off), 1, 2 or 4 (razor: 1)
     rope: str = "post"  # "post" or "pre"
     log_bias: bool = False
+    mode: str = "frames"  # "frames" or "razor"
 
 
 @dataclass
@@ -43,13 +50,17 @@ class FrameLayout:
         return self.side * self.side
 
 
-def set_pooled_branch(lm, p=0, rope="post", log_bias=False):
-    if p not in (0, 1, 4):
-        raise ValueError(f"pooled p must be 0, 1 or 4, got {p}")
+def set_pooled_branch(lm, p=0, rope="post", log_bias=False, mode="frames"):
+    if p not in (0, 1, 2, 4):
+        raise ValueError(f"pooled p must be 0, 1, 2 or 4, got {p}")
     if rope not in ("post", "pre"):
         raise ValueError(f"pool rope must be 'post' or 'pre', got {rope}")
+    if mode not in ("frames", "razor"):
+        raise ValueError(f"pool mode must be 'frames' or 'razor', got {mode}")
+    if mode == "razor":
+        p, rope = 1, "post"
     for layer in lm.layers:
-        layer.self_attn.pooled = PooledConfig(p, rope, log_bias)
+        layer.self_attn.pooled = PooledConfig(p, rope, log_bias, mode)
 
 
 def set_pooled_frames(lm, layout: Optional[FrameLayout]):
@@ -67,6 +78,8 @@ def pool_frames(x: mx.array, layout: FrameLayout, p: int, first: int) -> mx.arra
     v = x[:, :, first : first + F * s * s].astype(mx.float32)
     if p == 1:
         out = v.reshape(B, H, F, s * s, D).mean(axis=3)
+    elif p == 2:
+        out = v.reshape(B, H, F, 2, s * s // 2, D).mean(axis=4).reshape(B, H, F * 2, D)
     elif p == 4:
         if s % 2:
             raise ValueError(f"p=4 needs an even grid side, got {s}")
@@ -74,7 +87,7 @@ def pool_frames(x: mx.array, layout: FrameLayout, p: int, first: int) -> mx.arra
         out = v.reshape(B, H, F, 2, h, 2, h, D).mean(axis=(4, 6))
         out = out.reshape(B, H, F * 4, D)
     else:
-        raise ValueError(f"p must be 1 or 4, got {p}")
+        raise ValueError(f"p must be 1, 2 or 4, got {p}")
     return out.astype(x.dtype)
 
 
@@ -99,7 +112,7 @@ def apply_rope_at(x: mx.array, positions: mx.array, rope) -> mx.array:
     return out.astype(x.dtype)
 
 
-def pooled_kv(keys_post, keys_pre, values, layout, cfg, offset, rope):
+def pooled_kv(keys_post, keys_pre, values, layout, cfg, offset, rope, sink=0, recent=0):
     """Pooled keys/values for the new tokens of one forward call.
 
     keys_post / keys_pre / values: (B, H, L, D) for positions offset..offset+L-1.
@@ -113,6 +126,14 @@ def pooled_kv(keys_post, keys_pre, values, layout, cfg, offset, rope):
             "the pooled branch needs the whole video in one forward call "
             "(single-pass prefill; no --chunk-size)"
         )
+    if cfg.mode == "razor":
+        L = values.shape[2]
+        lo, hi = max(sink, offset), offset + L - recent  # what the last query can't see
+        if hi - lo < 1:
+            raise ValueError("razor mode: nothing is dropped")
+        mean = lambda t: t[:, :, lo - offset : hi - offset].astype(mx.float32).mean(axis=2, keepdims=True).astype(t.dtype)
+        visible_from = mx.array([max(hi, layout.start + layout.n_frames * tpf)])
+        return mean(keys_post), mean(values), visible_from, (math.log(hi - lo) if cfg.log_bias else 0.0)
     pv = pool_frames(values, layout, cfg.p, first)
     if cfg.rope == "post":
         pk = pool_frames(keys_post, layout, cfg.p, first)

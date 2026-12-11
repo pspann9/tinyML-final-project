@@ -13,7 +13,7 @@ import numpy as np
 COLS = [
     ("sink", "sink"), ("recent", "recent"), ("text", "text (c)"), ("visual", "visual out (d)"),
     ("visual_last", "(d) answer pos"), ("needle", "needle (e)"), ("needle_last", "(e) answer pos"),
-    ("needle_share", "(e)/(d)"), ("eff_frames", "eff. frames"), ("frames_80", "frames for 80%"),
+    ("needle_share", "(e)/(d)"), ("needle_enrich_d", "(e)/(d) ÷ needle frame share"), ("eff_frames", "eff. frames"), ("frames_80", "frames for 80%"),
     ("eff_patches", "eff. patches/frame"), ("eff_patches_agg", "eff. patches (agg)"),
     ("top10_patch_share", "top-10 patch idx share"), ("quadrant_entropy", "quadrant H (max 1.39)"),
 ]  # fmt: skip
@@ -23,6 +23,11 @@ def load(path):
     rows = [json.loads(l) for l in Path(path).read_text().splitlines()]
     for r in rows:
         r["needle_share"] = (r["needle"] / r["visual"]) if r.get("needle") is not None and r["visual"] > 1e-6 else None
+        # needle mass relative to a uniform spread over all frames (1 = no preference)
+        n_frames = 64
+        r["needle_enrich"] = (r["needle"] / (r["sink"] + r["recent"] + r["text"] + r["visual"]) / (len(r["needle_frames"]) / n_frames)
+                              if r.get("needle") is not None else None)
+        r["needle_enrich_d"] = r["needle_share"] / (len(r["needle_frames"]) / n_frames) if r["needle_share"] is not None else None
     return rows
 
 

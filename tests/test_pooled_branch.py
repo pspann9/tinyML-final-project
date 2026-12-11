@@ -45,6 +45,9 @@ def oracle_pool(t, layout, p):
         grid = t[:, :, a : a + s * s].reshape(t.shape[0], t.shape[1], s, s, -1)
         if p == 1:
             out.append(grid.mean(axis=(2, 3))[:, :, None])
+        elif p == 2:
+            for r in range(2):
+                out.append(grid[:, :, r * s // 2 : (r + 1) * s // 2].mean(axis=(2, 3))[:, :, None])
         else:
             h = s // 2
             for r in range(2):
@@ -64,8 +67,16 @@ def reference(attn, x, ret, layout, cfg):
     q, k = attn.rope(q), attn.rope(k_pre)
     q, k, k_pre, v = (t.astype(mx.float32) for t in (q, k, k_pre, v))
     tpf = layout.tokens_per_frame
-    pv = oracle_pool(v, layout, cfg.p)
-    if cfg.rope == "post":
+    if cfg.mode == "razor":  # one token: mean of what the prefill's last query can't see
+        lo, hi = SINK, L - RECENT
+        pk, pv = k[:, :, lo:hi].mean(axis=2, keepdims=True), v[:, :, lo:hi].mean(axis=2, keepdims=True)
+        ends = [max(hi, layout.start + layout.n_frames * tpf)]
+        bias = math.log(hi - lo) if cfg.log_bias else 0.0
+    else:
+        pv = oracle_pool(v, layout, cfg.p)
+    if cfg.mode == "razor":
+        pass
+    elif cfg.rope == "post":
         pk = oracle_pool(k, layout, cfg.p)
     else:  # rotate each pooled key on its own, with the model's RoPE
         raw = oracle_pool(k_pre, layout, cfg.p)
@@ -73,9 +84,10 @@ def reference(attn, x, ret, layout, cfg):
             [attn.rope(raw[:, :, e : e + 1], offset=layout.start + (e // cfg.p) * tpf + tpf // 2) for e in range(raw.shape[2])],
             axis=2,
         )
-    ends = [layout.start + (e // cfg.p + 1) * tpf for e in range(pk.shape[2])]
+    if cfg.mode != "razor":
+        ends = [layout.start + (e // cfg.p + 1) * tpf for e in range(pk.shape[2])]
+        bias = math.log(tpf / cfg.p) if cfg.log_bias else 0.0
     pooled_ok = mx.arange(n)[:, None] >= mx.array(ends)[None]  # (n, E)
-    bias = math.log(tpf / cfg.p) if cfg.log_bias else 0.0
 
     full, stream = causal_allowed(n), streaming_allowed(n, SINK, RECENT)
     outs = []
@@ -94,13 +106,14 @@ def reference(attn, x, ret, layout, cfg):
     return attn.o_proj(out)
 
 
-CONFIGS = [PooledConfig(p, r, b) for p in (1, 4) for r in ("post", "pre") for b in (False, True)]
+CONFIGS = [PooledConfig(p, r, b) for p in (1, 2, 4) for r in ("post", "pre") for b in (False, True)]
+CONFIGS += [PooledConfig(1, "post", b, "razor") for b in (False, True)]
 RETS = [(), (1,), (0, 2), (1, 2, 3)]
 
 
 def test_pool_frames_matches_loops():
     x = mx.random.normal((1, 2, L, 8))
-    for p in (1, 4):
+    for p in (1, 2, 4):
         assert close(pool_frames(x, LAYOUT, p, LAYOUT.start), oracle_pool(x, LAYOUT, p), 1e-5)
 
 
@@ -126,7 +139,7 @@ def test_streaming_attention_extra_keys_match_dense(block):
     assert close(got, want, 1e-5)
 
 
-@pytest.mark.parametrize("cfg", CONFIGS, ids=lambda c: f"p{c.p}-{c.rope}-{'bias' if c.log_bias else 'nobias'}")
+@pytest.mark.parametrize("cfg", CONFIGS, ids=lambda c: f"{c.mode}-p{c.p}-{c.rope}-{'bias' if c.log_bias else 'nobias'}")
 @pytest.mark.parametrize("ret", RETS, ids=str)
 def test_prefill_and_decode_match_oracle(cfg, ret):
     base, duo, mcfg = make_pair()
@@ -140,7 +153,7 @@ def test_prefill_and_decode_match_oracle(cfg, ret):
     assert close(duo(x[:, :L], mask="causal", cache=cache), want[:, :L])
     cache.compact()
     if len(ret) < 4:
-        E = LAYOUT.n_frames * cfg.p
+        E = 1 if cfg.mode == "razor" else LAYOUT.n_frames * cfg.p
         assert cache.pooled[0].shape == (1, 4 - len(ret), E, 8)
         hd, n_str = 8, 4 - len(ret)
         assert cache.nbytes == cache.retrieval.nbytes + cache.streaming.nbytes + 2 * n_str * E * hd * 4

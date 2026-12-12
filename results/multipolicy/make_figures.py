@@ -306,16 +306,27 @@ def d_analysis(plt, out, ids60):
     if base_rows and swaps:
         b = by_id(base_rows)
         out += ["## D controls (exp1_4types, B=0.25, VNBench 60; same heads, only D changed)", "",
-                "| config | n | acc | KV frac | vs base (b/c, p) |", "|---|---|---|---|---|",
-                f"| base (trained D, novelty selection) | {len(b)} | {acc(b):.3f} | {np.mean([r.get('kv_fraction', np.nan) for r in base_rows]):.3f} | |"]  # fmt: skip
+                "vs parent: for a chained swap, against the longest other swap row whose name is a prefix of it "
+                "(accuracy difference and exact McNemar on shared ids).", "",
+                "| config | n | acc | KV frac | vs base (b/c, p) | vs parent (Δacc, b/c, p) |", "|---|---|---|---|---|---|",
+                f"| base (trained D, novelty selection) | {len(b)} | {acc(b):.3f} | {np.mean([r.get('kv_fraction', np.nan) for r in base_rows]):.3f} | | – |"]  # fmt: skip
+        labs = {}
         for f in swaps:
             rows = [r for r in load(f) if r["id"] in ids60]
-            if not rows:
-                continue
+            if rows:
+                labs[f.stem[len("mp_exp1_4types_B0.25_"):-len("_f64")]] = rows
+        for lab, rows in labs.items():
             c = by_id(rows)
-            lab = f.stem[len("mp_exp1_4types_B0.25_"):-len("_f64")]
+            parents = [p_ for p_ in labs if p_ != lab and lab.startswith(p_ + "_")]
+            vs_parent = "–"
+            if parents:
+                par = max(parents, key=len)
+                pc = by_id(labs[par])
+                shared = sorted(set(c) & set(pc))
+                d = acc({i: c[i] for i in shared}) - acc({i: pc[i] for i in shared})
+                vs_parent = f"{par}: {d:+.3f}, " + "{1}/{2}, p={3:.3g}".format(*mcnemar(c, pc))
             out.append(f"| {lab} | {len(c)} | {acc(c):.3f} | {np.mean([r.get('kv_fraction', np.nan) for r in rows]):.3f} | "
-                       + "{1}/{2}, p={3:.3g}".format(*mcnemar(c, b)) + " |")  # fmt: skip
+                       + "{1}/{2}, p={3:.3g}".format(*mcnemar(c, b)) + f" | {vs_parent} |")  # fmt: skip
         out.append("")
 
 

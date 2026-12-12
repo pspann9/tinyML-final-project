@@ -1,5 +1,5 @@
 """--data mixed|text|video in videoqa/train_gates_multipolicy.py: a tiny stub
-run (random 2-layer LM, synthetic samples) compared with the d09e3e4 script."""
+run (random 2-layer LM, synthetic samples) compared with the efa7e67 script (pre --data)."""
 
 import importlib.util
 import subprocess
@@ -68,8 +68,11 @@ def stub_run(M, monkeypatch, out, run, extra):
 
 @pytest.fixture(scope="module")
 def old_script(tmp_path_factory):
-    src = subprocess.run(["git", "show", "d09e3e4:videoqa/train_gates_multipolicy.py"], cwd=ROOT,
-                         capture_output=True, text=True, check=True).stdout  # fmt: skip
+    r = subprocess.run(["git", "show", "efa7e67:videoqa/train_gates_multipolicy.py"], cwd=ROOT,
+                       capture_output=True, text=True)  # fmt: skip
+    if r.returncode != 0:
+        pytest.skip("needs full git history (commit efa7e67)")
+    src = r.stdout
     p = tmp_path_factory.mktemp("old") / "train_gates_multipolicy_d09e3e4.py"
     p.write_text(src)
     return p

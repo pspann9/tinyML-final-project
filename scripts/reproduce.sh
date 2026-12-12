@@ -63,5 +63,5 @@ for s in 0.25 0.5 0.75; do
 done
 
 say "5/5 results"
-$PY scripts/summarize_results.py --prefix repro_
-say "done: results/repro_SUMMARY.md (compare with results/SUMMARY.md)"
+$PY scripts/summarize_results.py --prefix repro_ --figure
+say "done: results/repro_SUMMARY.md and repro_summary_7b.png (compare with results/SUMMARY.md)"

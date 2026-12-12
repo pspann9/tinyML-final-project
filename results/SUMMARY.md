@@ -13,8 +13,8 @@ Text gates were trained on passkey retrieval in text, video gates on the VNBench
 | text gates | 50% | 0.867 | 270 | 0.833 | 359 |
 | text gates | 25% | 0.556 | 144 | 0.700 | 188 |
 | video gates | 75% | 0.944 | 397 | 0.873 | 529 |
-| video gates | 50% | 0.844 | 270 | 0.860 | 359 |
-| video gates | 25% | 0.311 | 144 | 0.767 | 188 |
+| video gates | 50% | 0.856 | 270 | 0.860 | 359 |
+| video gates | 25% | 0.322 | 144 | 0.767 | 188 |
 
 ## LLaVA-OneVision-0.5B
 

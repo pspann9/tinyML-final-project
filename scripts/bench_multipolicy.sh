@@ -7,7 +7,7 @@
 #     frames. s/step = mean of steps 1-4 (step 0 is warmup), per sample kind.
 # Logs: results/multipolicy/bench/*.log
 P=${RUN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}; cd $P || exit 1
-PY=${PY:-/Users/parker/tinyML-final-project/mlx_vlm/.venv/bin/python}
+PY=${PY:-$(cd "$(dirname "$0")/.." && pwd)/mlx_vlm/.venv/bin/python}
 export PYTHONPATH=$P/mlx_vlm HF_HUB_OFFLINE=1
 M05=llava-hf/llava-onevision-qwen2-0.5b-ov-hf
 M7=$HOME/models/llava-onevision-qwen2-7b-ov-4bit

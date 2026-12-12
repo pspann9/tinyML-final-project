@@ -7,7 +7,7 @@
 # this checkout.
 SRC=$(cd "$(dirname "$0")/.." && pwd)
 SMOKE_ROOT=${SMOKE_ROOT:?set SMOKE_ROOT to an empty scratch dir}
-PY=${PY:-/Users/parker/tinyML-final-project/mlx_vlm/.venv/bin/python}
+PY=${PY:-$(cd "$(dirname "$0")/.." && pwd)/mlx_vlm/.venv/bin/python}
 rm -rf $SMOKE_ROOT; mkdir -p $SMOKE_ROOT
 git -C $SRC archive HEAD | tar -x -C $SMOKE_ROOT || exit 1
 mkdir -p $SMOKE_ROOT/data

@@ -51,7 +51,7 @@ from pathlib import Path
 # Worktree the jobs run from (code, data symlinks, results): $RUN_ROOT, else
 # the checkout this script lives in. PYTHONPATH is set from it.
 P = Path(os.environ.get("RUN_ROOT", Path(__file__).resolve().parents[1])).resolve()
-PY = os.environ.get("PY", "/Users/parker/tinyML-final-project/mlx_vlm/.venv/bin/python")
+PY = os.environ.get("PY", str(Path(__file__).resolve().parents[1] / "mlx_vlm/.venv/bin/python"))
 MODEL = os.environ.get("MP_MODEL", str(Path.home() / "models/llava-onevision-qwen2-7b-ov-4bit"))
 # Warm start for every run: element-wise mean of the 7B text gates (runs/7b_lam0.5)
 # and video gates (runs/7b_vnbench_f32_lam0.5); both (28, 4), original head order.

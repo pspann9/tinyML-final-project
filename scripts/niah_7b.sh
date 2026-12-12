@@ -10,7 +10,7 @@
 #  4. NIAH, 10 prompts per task x length: full attention, gates at 0.5, 0.75
 # A LaunchAgent (com.tinyml.niah-7b) reruns this at login until it finishes,
 # and 5 min after any exit with an error (only a failed download exits so).
-P=/Users/parker/tinyML-final-project; cd $P
+P=$(cd "$(dirname "$0")/.." && pwd); cd $P
 PY=$P/mlx_vlm/.venv/bin/python
 HF=llava-hf/llava-onevision-qwen2-7b-ov-hf
 HF_CACHE=$HOME/.cache/huggingface/hub/models--llava-hf--llava-onevision-qwen2-7b-ov-hf

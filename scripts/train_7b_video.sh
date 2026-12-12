@@ -12,7 +12,7 @@
 #     checkpoint if there is one)
 # A LaunchAgent (com.tinyml.train-7b-video) reruns this at login until it
 # finishes, and 5 min after it exits with an error (e.g. a crash mid-run).
-P=/Users/parker/tinyML-final-project; cd $P
+P=$(cd "$(dirname "$0")/.." && pwd); cd $P
 PY=$P/mlx_vlm/.venv/bin/python
 MODEL=$HOME/models/llava-onevision-qwen2-7b-ov-4bit
 RUNS=$P/mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs

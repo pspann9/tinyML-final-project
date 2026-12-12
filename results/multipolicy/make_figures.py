@@ -31,7 +31,7 @@ FIG = MP / "figures"
 FULL_VN = R / "vnbench/videog_v1_7b_full_f64.jsonl"
 FULL_NIAH = R / "niah/7b_full.jsonl"
 COLORS = {"full": "#191919", "duo": "#f47230", "exp1": "#00b894", "exp2": "#008a17", "old": "#ee7fac", "oldtext": "#6a4ce2", "init": "#999999", "probe": "#d28e05",
-          "R": "#257de0", "S": "#f47230", "C": "#00b894", "swap": "#f2a600", "swap4": "#7a5195", "D": "#a0522d", "exp1d": "#a0522d", "exp1d_text": "#0097a7", "exp1d_video": "#c2185b", "duo_text": "#8d6e63", "duo_video": "#ff8a65"}  # fmt: skip
+          "R": "#257de0", "S": "#f47230", "C": "#00b894", "swap": "#f2a600", "swap4": "#7a5195", "D": "#a0522d", "exp1d": "#a0522d", "exp1d_text": "#0097a7", "exp1d_video": "#c2185b", "duo_text": "#8d6e63", "duo_video": "#ff8a65", "exp2d": "#5d4037"}  # fmt: skip
 TEXT2, GRID = "#666666", "#e6e6e6"
 KV_BYTES_PER_TOKEN_HEAD = 2 * 128 * 2  # K and V, head_dim 128, fp16 (7B)
 
@@ -129,6 +129,8 @@ def style(ax):
 def method_of(name):
     if name.startswith("init_meangates"):
         return "init"
+    if name.startswith("mp_exp2_4types"):
+        return "exp2d"
     if name.startswith("mp_exp2"):
         return "exp2"
     if name.startswith(("mp_exp1_4types_textonly", "mp_exp1_4types_videoonly")):  # teammates' single-kind runs
@@ -144,6 +146,177 @@ def method_of(name):
     if name.startswith("mp_duo"):
         return "duo"
     return None
+
+
+RUN_PALETTE = ["#f47230", "#a0522d", "#008a17", "#00b894", "#0097a7", "#c2185b", "#8d6e63", "#ff8a65", "#7a5195", "#257de0"]
+TRAIN_RUNS = ["duo_retrain", "duo_textonly", "duo_videoonly", "exp1_4types", "exp1_4types_textonly",
+              "exp1_4types_videoonly", "exp1_3types", "exp2_4types"]  # fmt: skip
+STEP_RE = re.compile(r"^step (\d+): (video|text) tokens \d+ .*?distill ([-0-9.e]+) mem ([-0-9.e]+)")
+
+
+def training_trace(run_dir):
+    """Per-step dicts (step, kind, distill, mem, entropy_tau1 if logged) from
+    health_trace.jsonl, else parsed from log.txt (older runs)."""
+    rows = load(run_dir / "health_trace.jsonl")
+    if rows:
+        return rows
+    out = []
+    lt = run_dir / "log.txt"
+    if lt.exists():
+        for l in lt.read_text().splitlines():
+            m = STEP_RE.match(l)
+            if m:
+                e = re.search(r"H_type\(tau=1\) ([0-9.]+)", l)
+                out.append({"step": int(m.group(1)), "kind": m.group(2), "distill": float(m.group(3)),
+                            "mem": float(m.group(4)), **({"entropy_tau1": float(e.group(1))} if e else {})})  # fmt: skip
+    return out
+
+
+def smooth(v, w=5):
+    v = np.asarray(v, float)
+    if len(v) < w:
+        return v
+    c = np.convolve(v, np.ones(w) / w, mode="valid")
+    return np.concatenate([np.full(w - 1, np.nan), c])
+
+
+def training_runs():
+    """Run dirs with training logs, in a fixed order (known runs first)."""
+    found = [d for d in sorted(MP.iterdir()) if d.is_dir() and ((d / "health_trace.jsonl").exists() or (d / "log.txt").exists())
+             and not d.name.startswith(("bench", "smoke"))] if MP.exists() else []  # fmt: skip
+    order = {n: i for i, n in enumerate(TRAIN_RUNS)}
+    return sorted(found, key=lambda d: (order.get(d.name, len(order)), d.name))
+
+
+def fig4_training(plt, out):
+    runs = [(d, training_trace(d)) for d in training_runs()]
+    runs = [(d, t) for d, t in runs if t]
+    if not runs:
+        return
+    if plt:
+        fig, axes = plt.subplots(1, 3, figsize=(15, 4))
+        for i, (d, tr) in enumerate(runs):
+            col = RUN_PALETTE[i % len(RUN_PALETTE)]
+            for kind, ls in (("video", "-"), ("text", "--")):
+                pts = [(t["step"], t["distill"]) for t in tr if t.get("kind") == kind]
+                if pts:
+                    x, y = zip(*pts)
+                    axes[0].plot(x, smooth(y), ls, color=col, lw=1.8, label=f"{d.name} ({kind})")
+            pts = [(t["step"], t["mem"]) for t in tr if "mem" in t]
+            if pts:
+                x, y = zip(*pts)
+                axes[1].plot(x, y, "-", color=col, lw=1.8, label=d.name)
+            pts = [(t["step"], t["entropy_tau1"]) for t in tr if "entropy_tau1" in t]
+            if pts:
+                x, y = zip(*pts)
+                axes[2].plot(x, y, "-", color=col, lw=1.8, label=d.name)
+        for ax, t in zip(axes, ("distill loss (5-step mean; solid video, dashed text)",
+                                "mem term: expected KV fraction", "mean type-gate entropy at tau = 1 (nats)")):  # fmt: skip
+            ax.set_title(t, fontsize=10, loc="left")
+            ax.set_xlabel("step", color=TEXT2)
+            style(ax)
+        axes[0].legend(frameon=False, fontsize=7)
+        axes[1].legend(frameon=False, fontsize=7)
+        fig.tight_layout()
+        fig.savefig(FIG / "fig4_training.png", dpi=150)
+        plt.close(fig)
+    conv = [(d, json.loads((d / "convergence.json").read_text())) for d, _ in runs if (d / "convergence.json").exists()]
+    if conv:
+        out += ["## Training convergence (hard assignment at B=0.25 between logit snapshots)", "",
+                "| run | snapshots | R-set Jaccard | non-R heads changing type | entropy tau=1, last 50 steps (first half -> second half) |",
+                "|---|---|---|---|---|"]  # fmt: skip
+        for d, c in conv:
+            pairs = c.get("pairs", [])
+            jac = ", ".join(f"{p['from']}->{p['to']}: {p['r_jaccard']:.2f}" for p in pairs)
+            chg = ", ".join(f"{p['from']}->{p['to']}: {p['non_r_type_changed_frac']:.2f}" for p in pairs)
+            e = c.get("entropy_tau1", {})
+            et = f"{e['first_half_mean']:.3f} -> {e['second_half_mean']:.3f}" if e else ""
+            out.append(f"| {d.name} | {c.get('snapshots')} | {jac} | {chg} | {et} |")
+        out.append("")
+
+
+def acc_file(path, ids=None):
+    rows = [r for r in load(path) if ids is None or r["id"] in ids]
+    return (acc(by_id(rows)), len(rows)) if rows else (None, 0)
+
+
+def training_data_table(out, ids60):
+    """Mixed vs text-only vs video-only training (duo and exp1_4types), plus
+    the original DuoAttention text / video gates."""
+    rows = []
+    for fam in ("duo", "exp1_4types"):
+        for mode, suffix in (("mixed", ""), ("text-only", "_textonly"), ("video-only", "_videoonly")):
+            run = ("duo_retrain" if fam == "duo" and not suffix else f"{fam}{suffix}")
+            tag = f"mp_{run}_B0.25"
+            aj = MP / run / "assign_B0.25.json"
+            counts = json.loads(aj.read_text()).get("type_counts") if aj.exists() else None
+            rows.append((f"{fam}, {mode} ({run})", R / f"vnbench/{tag}_f64.jsonl", R / f"niah/{tag}.jsonl",
+                         R / f"nextqa/{tag}_f32.jsonl", R / f"vnbench/{tag}_ord_f64.jsonl", counts))  # fmt: skip
+    rows.append(("original DuoAttention text gates s0.75", R / "vnbench/7b_textgates_s0.75_f64.jsonl",
+                 R / "niah/7b_textgates_s0.75.jsonl", None, None, None))  # fmt: skip
+    rows.append(("original DuoAttention video gates (r25 / s0.75)", R / "vnbench/videog_v1_7b_r25_f64.jsonl",
+                 R / "niah/7b_videogates_run2_s0.75.jsonl", None, None, None))  # fmt: skip
+    body = []
+    for label, vn, ni, nx, vo, counts in rows:
+        cells = []
+        for path, ids in ((vn, ids60), (ni, None), (nx, None), (vo, None)):
+            a, n = acc_file(path, ids) if path else (None, 0)
+            cells.append(f"{a:.3f} ({n})" if a is not None else "")
+        if any(cells):
+            body.append(f"| {label} | " + " | ".join(cells) + f" | {counts or ''} |")
+    if body:
+        out += ["## Training data: mixed vs text-only vs video-only (B=0.25; original gates at their nearest budget)", "",
+                "acc (n). VNBench on the 60-question subset.", "",
+                "| run | VNBench 60 | NIAH | NExT-QA | VNBench ordering | head types |", "|---|---|---|---|---|---|"] + body + [""]  # fmt: skip
+
+
+def type_counts_by_layer(names, types=("R", "S", "C", "D")):
+    return np.array([[sum(n[0] == t for n in row) for t in types] for row in names])
+
+
+def d_analysis(plt, out, ids60):
+    for run in ("exp1_4types", "exp2_4types"):
+        aj = MP / run / "assign_B0.25.json"
+        if not aj.exists():
+            continue
+        a = json.loads(aj.read_text())
+        types = ("R", "S", "C", "D")
+        cnt = type_counts_by_layer(a["assignment"], types)
+        if plt:
+            fig, ax = plt.subplots(figsize=(10, 3.2))
+            bottom = np.zeros(len(cnt))
+            for j, t in enumerate(types):
+                ax.bar(range(len(cnt)), cnt[:, j], bottom=bottom, color=COLORS[t], edgecolor="white", linewidth=1, label=t)
+                bottom += cnt[:, j]
+            ax.set_xlabel("layer", color=TEXT2)
+            ax.set_ylabel("KV heads", color=TEXT2)
+            ax.set_title(f"{run}: head types per layer at B=0.25 (counts {a.get('type_counts')})", fontsize=10, loc="left")
+            ax.set_ylim(0, cnt.sum(1).max())
+            ax.set_yticks(range(int(cnt.sum(1).max()) + 1))
+            ax.legend(frameon=False, fontsize=8, ncol=4, loc="lower right", bbox_to_anchor=(1, 1.08))
+            style(ax)
+            fig.tight_layout()
+            fig.savefig(FIG / f"fig5_types_per_layer_{run}.png", dpi=150)
+            plt.close(fig)
+        out += [f"## Head types per layer: {run} B=0.25", "", "| layer | " + " | ".join(types) + " |", "|---|" + "---|" * len(types)]
+        out += [f"| {l} | " + " | ".join(str(int(x)) for x in row) + " |" for l, row in enumerate(cnt)] + [""]
+    # D controls: same heads, D selection / D -> C swaps, vs the trained base
+    base_rows = [r for r in load(R / "vnbench/mp_exp1_4types_B0.25_f64.jsonl") if r["id"] in ids60]
+    swaps = [f for f in sorted(R.glob("vnbench/mp_exp1_4types_B0.25_swap*_f64.jsonl")) if not f.stem.endswith("_ord_f64")]
+    if base_rows and swaps:
+        b = by_id(base_rows)
+        out += ["## D controls (exp1_4types, B=0.25, VNBench 60; same heads, only D changed)", "",
+                "| config | n | acc | KV frac | vs base (b/c, p) |", "|---|---|---|---|---|",
+                f"| base (trained D, novelty selection) | {len(b)} | {acc(b):.3f} | {np.mean([r.get('kv_fraction', np.nan) for r in base_rows]):.3f} | |"]  # fmt: skip
+        for f in swaps:
+            rows = [r for r in load(f) if r["id"] in ids60]
+            if not rows:
+                continue
+            c = by_id(rows)
+            lab = f.stem[len("mp_exp1_4types_B0.25_"):-len("_f64")]
+            out.append(f"| {lab} | {len(c)} | {acc(c):.3f} | {np.mean([r.get('kv_fraction', np.nan) for r in rows]):.3f} | "
+                       + "{1}/{2}, p={3:.3g}".format(*mcnemar(c, b)) + " |")  # fmt: skip
+        out.append("")
 
 
 def main():
@@ -208,7 +381,7 @@ def main():
         # the headline pair (+ the 3-type run if any); complete base files only (>= 60 rows)
         head = sorted(n for n in best if re.fullmatch(r"mp_(duo_retrain|exp1_4types|exp1_3types)_B0\.25", n) and best[n][0] >= 60)
         n_common = min((best[n][0] for n in head), default=60)
-        extra_rows = [n for n in ("init_meangates_B0.25",) if n in best]  # shown on its own n
+        extra_rows = [n for n in ("init_meangates_B0.25", "mp_exp2_4types_B0.25") if n in best]  # shown on their own n
         import sys
 
         sys.path.insert(0, str(ROOT))
@@ -249,7 +422,7 @@ def main():
             n, x, y, p = mcnemar(cc, full_c)
             vs_full = f"{x}/{y}, p={p:.3g}"
         vs_duo = ""
-        if c["method"] in ("exp1", "exp1d", "exp1d_text", "exp1d_video", "exp2", "swap", "swap4", "init"):
+        if c["method"] in ("exp1", "exp1d", "exp1d_text", "exp1d_video", "exp2", "exp2d", "swap", "swap4", "init"):
             b = re.search(r"_B([0-9.]+)", c.get("name", ""))
             twin = f"mp_duo_retrain_B{b.group(1)} (f{c['frames']})" if b else None
             if twin in configs:
@@ -272,7 +445,7 @@ def main():
     # ---------------- Fig 1: accuracy vs KV budget (64 frames)
     if plt and configs:
         fig, ax = plt.subplots(figsize=(6.5, 4.2))
-        for meth, lab in (("duo", "DuoAttention retrained (R/S)"), ("exp1", "Exp1 (R/S/C-frame)"), ("exp1d", "Exp1 + D (R/S/C-frame/D-k4)"), ("duo_text", "DuoAttention, text-only training (matched)"), ("duo_video", "DuoAttention, video-only training (matched)"), ("exp1d_text", "Exp1 + D, text-only training"), ("exp1d_video", "Exp1 + D, video-only training"), ("exp2", "Exp2 (R/S/C, W x granularity)"), ("old", "DuoAttention, original video gates"), ("oldtext", "DuoAttention, original text gates"), ("init", "init only: mean of old gates, no training"), ("probe", "training-free probe (pooled p=4)")):
+        for meth, lab in (("duo", "DuoAttention retrained (R/S)"), ("exp1", "Exp1 (R/S/C-frame)"), ("exp1d", "Exp1 + D (R/S/C-frame/D-k4)"), ("duo_text", "DuoAttention, text-only training (matched)"), ("duo_video", "DuoAttention, video-only training (matched)"), ("exp1d_text", "Exp1 + D, text-only training"), ("exp1d_video", "Exp1 + D, video-only training"), ("exp2", "Exp2 (R/S/C, W x granularity)"), ("exp2d", "Exp2 + D (12 branches)"), ("old", "DuoAttention, original video gates"), ("oldtext", "DuoAttention, original text gates"), ("init", "init only: mean of old gates, no training"), ("probe", "training-free probe (pooled p=4)")):
             pts = sorted((c["kv"], acc(by_id(c["rows"].values()))) for c in configs.values() if c["method"] == meth and c["frames"] == 64)
             if pts:
                 ax.plot(*zip(*pts), "-o", color=COLORS[meth], lw=2, ms=7, mec="white", mew=1.5, label=lab)
@@ -300,7 +473,7 @@ def main():
     if plt:
         fig, ax = plt.subplots(figsize=(5.5, 3.8))
         drawn = False
-        for meth, lab in (("duo", "DuoAttention retrained, B=0.25"), ("exp1", "Exp1, B=0.25"), ("exp1d", "Exp1 + D, B=0.25")):
+        for meth, lab in (("duo", "DuoAttention retrained, B=0.25"), ("exp1", "Exp1, B=0.25"), ("exp1d", "Exp1 + D, B=0.25"), ("exp2d", "Exp2 + D, B=0.25")):
             pts = sorted((c["frames"], acc(by_id(c["rows"].values()))) for c in configs.values()
                          if c["method"] == meth and "_B0.25" in c.get("name", "") and "swap" not in c.get("name", ""))  # fmt: skip
             if pts:
@@ -319,9 +492,9 @@ def main():
         plt.close(fig)
 
     # ---------------- Fig 3: learned head types (+ margins)
-    for run in ("exp1_3types", "exp1_4types", "exp2"):
+    for run in ("exp1_3types", "exp1_4types", "exp2", "exp2_4types"):
         aj = MP / run / "assign_B0.25.json"
-        if not aj.exists() or not plt:
+        if not aj.exists():
             continue
         a = json.loads(aj.read_text())
         names = a["assignment"]
@@ -331,44 +504,57 @@ def main():
         if "log_w_tau1" in a:  # type probabilities at tau = 1 from the logits (comparable across runs)
             lw = np.exp(np.array(a["log_w_tau1"]))
             pt = np.stack([lw[..., [i for i, n in enumerate(a["policies"]) if n[0] == t]].sum(-1) for t in types], -1)
-        code = {"R": 0, "S": 1, "C": 2, "D": 3}
-        grid = np.array([[code[n[0]] for n in row] for row in names]).T  # (nh, nl)
-        from matplotlib.colors import ListedColormap
+        if plt:  # figure; the tables below need no matplotlib
+            code = {"R": 0, "S": 1, "C": 2, "D": 3}
+            grid = np.array([[code[n[0]] for n in row] for row in names]).T  # (nh, nl)
+            from matplotlib.colors import ListedColormap
 
-        panels = 3 if "C" in a.get("p_param", {}) else 2
-        fig, axes = plt.subplots(panels, 1, figsize=(10, 1.4 * nh / 4 * panels + 1.2), sharex=True)
-        ax = axes[0]
-        ax.imshow(grid, cmap=ListedColormap([COLORS["R"], COLORS["S"], COLORS["C"], COLORS["D"]]), vmin=0, vmax=3, aspect="auto")
-        ax.set_yticks(range(nh))
-        ax.set_ylabel("KV head", color=TEXT2)
-        ax.set_title(f"{run}: learned type at B=0.25 (blue R, orange S, green C, brown D; x = indifferent, |p(C)-p(S)| < 0.1); counts {a.get('type_counts')}", fontsize=10, loc="left")
-        if "C" in types and "S" in types:
-            mg = pt[..., types.index("C")] - pt[..., types.index("S")]
-            for l in range(nl):
-                for h in range(nh):
-                    if names[l][h][0] != "R" and abs(mg[l, h]) < 0.1:
-                        ax.text(l, h, "x", ha="center", va="center", fontsize=8, color="white")
-        if "C" in types and "S" in types:
-            margin = (pt[..., types.index("C")] - pt[..., types.index("S")]).T
-            im = axes[1].imshow(margin, cmap="PuOr", vmin=-1, vmax=1, aspect="auto")
-            axes[1].set_yticks(range(nh))
-            axes[1].set_ylabel("KV head", color=TEXT2)
-            axes[1].set_title("type-gate margin p(C) − p(S) (purple: prefers C, orange: prefers S)", fontsize=10, loc="left")
-            fig.colorbar(im, ax=axes[1], fraction=0.02, pad=0.01)
-        if panels == 3:
-            opts = a["options"]["C"]
-            pc = np.array(a["p_param"]["C"]).argmax(-1).T
+            param_types = [t for t in a.get("p_param", {}) if len(a.get("options", {}).get(t, [])) > 1]
+            has_margin = "C" in types and "S" in types
+            panels = 1 + has_margin + len(param_types)
+            fig, axes = plt.subplots(panels, 1, figsize=(10, 1.4 * nh / 4 * panels + 1.2), sharex=True, squeeze=False)
+            axes = axes[:, 0]
+            ax = axes[0]
+            ax.imshow(grid, cmap=ListedColormap([COLORS["R"], COLORS["S"], COLORS["C"], COLORS["D"]]), vmin=0, vmax=3, aspect="auto")
+            ax.set_yticks(range(nh))
+            ax.set_ylabel("KV head", color=TEXT2)
+            ax.set_title(f"{run}: learned type at B=0.25 (blue R, orange S, green C, brown D; x = indifferent, |p(C)-p(S)| < 0.1)\n"
+                             f"type counts {a.get('type_counts')}", fontsize=10, loc="left")
+            if "C" in types and "S" in types:
+                mg = pt[..., types.index("C")] - pt[..., types.index("S")]
+                for l in range(nl):
+                    for h in range(nh):
+                        if names[l][h][0] != "R" and abs(mg[l, h]) < 0.1:
+                            ax.text(l, h, "x", ha="center", va="center", fontsize=8, color="white")
+            if "C" in types and "S" in types:
+                margin = (pt[..., types.index("C")] - pt[..., types.index("S")]).T
+                im = axes[1].imshow(margin, cmap="PuOr", vmin=-1, vmax=1, aspect="auto")
+                axes[1].set_yticks(range(nh))
+                axes[1].set_ylabel("KV head", color=TEXT2)
+                axes[1].set_title("type-gate margin p(C) − p(S) (purple: prefers C, orange: prefers S)", fontsize=10, loc="left")
+                fig.colorbar(im, ax=axes[1], fraction=0.02, pad=0.01)
             from matplotlib import cm
 
-            im = axes[2].imshow(pc, cmap=ListedColormap(cm.viridis(np.linspace(0.1, 0.9, len(opts)))), aspect="auto")
-            axes[2].set_title("C option (argmax p_param|C): " + ", ".join(f"{i}={o}" for i, o in enumerate(opts)), fontsize=10, loc="left")
-            axes[2].set_yticks(range(nh))
-        axes[-1].set_xlabel("layer", color=TEXT2)
-        axes[-1].set_xticks(range(0, nl, 2))
-        fig.tight_layout()
-        fig.savefig(FIG / f"fig3_heads_{run}.png", dpi=150)
-        plt.close(fig)
+            for j, t in enumerate(param_types):  # chosen option of the heads that got type t (blank: other types)
+                ax_ = axes[1 + has_margin + j]
+                opts = a["options"][t]
+                chosen = np.full((nh, nl), np.nan)
+                for l in range(nl):
+                    for h in range(nh):
+                        if names[l][h] in opts:
+                            chosen[h, l] = opts.index(names[l][h])
+                ax_.imshow(np.ma.masked_invalid(chosen), cmap=ListedColormap(cm.viridis(np.linspace(0.1, 0.9, len(opts)))),
+                           vmin=-0.5, vmax=len(opts) - 0.5, aspect="auto")  # fmt: skip
+                ax_.set_title(f"{t} option of the {t} heads: " + ", ".join(f"{i}={o}" for i, o in enumerate(opts)), fontsize=10, loc="left")
+                ax_.set_yticks(range(nh))
+            axes[-1].set_xlabel("layer", color=TEXT2)
+            axes[-1].set_xticks(range(0, nl, 2))
+            fig.tight_layout()
+            fig.savefig(FIG / f"fig3_heads_{run}.png", dpi=150)
+            plt.close(fig)
         out += [f"## Learned heads: {run} B=0.25", "", f"type counts {a.get('type_counts')}, kv fraction {a['kv_fraction']:.4f}", ""]
+        if a.get("counts") and len(a["counts"]) > len(a.get("type_counts") or {}):
+            out += ["policy counts: " + ", ".join(f"{k} {v}" for k, v in a["counts"].items()), ""]
         if a.get("stability"):
             st = a["stability"]
             out += [f"stability vs {st['compared_to']}: {st['s_c_flips']} S<->C flips, {st['r_changes']} R changes, {st['same']}/{st['total']} unchanged", ""]
@@ -462,11 +648,23 @@ def main():
                 "Analytic KV counts S/C heads as sink + W (the window one decode step attends); the bounded cache holds sink + W - 1 "
                 "between steps. R heads grow with decoded tokens.", ""]  # fmt: skip
 
+    # ---------------- Training dynamics, training data, D analysis
+    fig4_training(plt, out)
+    training_data_table(out, ids60)
+    d_analysis(plt, out, ids60)
+
     # ---------------- Analytic KV per policy
     out += ["## Analytic KV per head (7B: 28 layers x 4 KV heads, fp16, head_dim 128)", "",
             "| policy | tokens at 16 / 32 / 64 frames | MiB per head at 64 frames |", "|---|---|---|"]  # fmt: skip
-    for name, f in (("R", lambda F: F * 196 + 76), ("S256", lambda F: 320), ("C256:global", lambda F: 321),
-                    ("C256:4frames", lambda F: 320 + -(-F // 4)), ("C256:frame", lambda F: 320 + F)):  # fmt: skip
+    pol_rows = [("R", lambda F: F * 196 + 76)]
+    for w in (128, 256, 512):
+        pol_rows.append((f"S{w}", lambda F, w=w: 64 + w))
+    for w in (128, 256):
+        pol_rows += [(f"C{w}:global", lambda F, w=w: 64 + w + 1), (f"C{w}:4frames", lambda F, w=w: 64 + w + -(-F // 4)),
+                     (f"C{w}:frame", lambda F, w=w: 64 + w + F)]  # fmt: skip
+        pol_rows += [(f"D{w}:k{k}", lambda F, w=w, k=k: 64 + w + k * F) for k in (1, 4)]
+    pol_rows.append(("C256:quad", lambda F: 64 + 256 + 4 * F))
+    for name, f in pol_rows:
         out.append(f"| {name} | {f(16)} / {f(32)} / {f(64)} | {f(64) * KV_BYTES_PER_TOKEN_HEAD / 2**20:.3f} |")
     (MP / "tables.md").write_text("\n".join(out) + "\n")
     print("\n".join(out))

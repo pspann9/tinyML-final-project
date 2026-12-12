@@ -61,6 +61,17 @@ vnbench mp_duo_retrain_B0.5 duo_retrain/assign_B0.5.json
 # assign exp1_3types 0.15
 # vnbench mp_exp1_3types_B0.15 exp1_3types/assign_B0.15.json
 # vnbench mp_exp1_3types_B0.25_ext150 exp1_3types/assign_B0.25.json --subset 150 --exclude-subset 100
+# --- EXP2 block (prepared, NOT queued): Exp2 + D, 12 branches; uncomment to run
+# train exp2_4types exp2_4types --steps 150 --frames 16 --reg-weight 0.5 --lr 0.1 --text-context-min 1024 --text-context-max 6144
+# assign exp2_4types 0.25
+# assign exp2_4types 0.5
+# vnbench mp_exp2_4types_B0.25 exp2_4types/assign_B0.25.json
+# vnbench mp_exp2_4types_B0.25_ext100 exp2_4types/assign_B0.25.json --subset 100 --exclude-subset 60
+# niah mp_exp2_4types_B0.25 exp2_4types/assign_B0.25.json
+# assign exp2_4types 0.25 --frames 32 --r-heads-from exp2_4types/assign_B0.25.json
+# nextqa mp_exp2_4types_B0.25 exp2_4types/assign_B0.25_f32.json
+# vnord mp_exp2_4types_B0.25_ord exp2_4types/assign_B0.25.json
+# vnbench mp_exp2_4types_B0.5 exp2_4types/assign_B0.5.json
 # --- OPTIONAL, very end (only if time remains): extend the headline B=0.25 pair to all 150
 #     (insert the exp1_4types twin here too: vnbench mp_RUN_B0.25_ext150 RUN/assign_B0.25.json --subset 150 --exclude-subset 100)
 vnbench mp_duo_retrain_B0.25_ext150 duo_retrain/assign_B0.25.json --subset 150 --exclude-subset 100

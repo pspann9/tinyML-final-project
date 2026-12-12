@@ -1,0 +1,113 @@
+"""make_figures on synthetic result files: training dynamics, training-data
+table, D analysis and exp2_4types (12 branches)."""
+
+import importlib.util
+import json
+import random
+from pathlib import Path
+
+import mlx.core as mx
+import numpy as np
+
+from mlx_vlm.models.qwen2.duoattention.multipolicy import GateSpec, parse_policies
+from videoqa.assign_multipolicy import make_assignment, swap_d_select, swap_policies
+from videoqa.train_gates_multipolicy import PRESETS, save_probs
+
+ROOT = Path(__file__).parents[1]
+FULL = ROOT / "results/vnbench/videog_v1_7b_full_f64.jsonl"
+
+
+def fake_run(mp, run, preset, seed=0):
+    """A trained-looking run dir: probs.json from random logits + assign_B0.25.json."""
+    d = mp / run
+    d.mkdir(parents=True)
+    spec = GateSpec(parse_policies(PRESETS[preset]))
+    mx.random.seed(seed)
+    params = spec.init(28, 4, mx.random.uniform(shape=(28, 4)))
+    params = {k: v + 2 * mx.random.normal(v.shape) for k, v in params.items()}
+    save_probs(d / "probs.json", spec, params, 0.1)
+    (d / "config.json").write_text(json.dumps({"policies": preset}))
+    make_assignment(d, 0.25)
+    return d / "assign_B0.25.json"
+
+
+def rows_for(ids, full, kv, seed):
+    rng = random.Random(seed)
+    return [{**full[i], "pred": full[i]["gt"] if rng.random() < 0.7 else "Z", "kv_fraction": kv,
+             "run_args": {"assignment_sha": "x", "model": "m"}} for i in ids]  # fmt: skip
+
+
+def write(path, rows):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def test_make_figures_synthetic(tmp_path):
+    spec_ = importlib.util.spec_from_file_location("mf", ROOT / "results/multipolicy/make_figures.py")
+    mf = importlib.util.module_from_spec(spec_)
+    spec_.loader.exec_module(mf)
+    R, MP = tmp_path / "results", tmp_path / "results/multipolicy"
+    mf.R, mf.MP, mf.FIG = R, MP, MP / "figures"
+    mf.FULL_VN, mf.FULL_NIAH = R / "vnbench/videog_v1_7b_full_f64.jsonl", R / "niah/7b_full.jsonl"
+    full_rows = [json.loads(l) for l in FULL.read_text().splitlines()]
+    write(mf.FULL_VN, full_rows)
+    full = {r["id"]: r for r in full_rows}
+    ids60 = sorted(mf.subset_ids(full_rows))
+
+    a4 = fake_run(MP, "exp1_4types", "exp1_4types")
+    a12 = fake_run(MP, "exp2_4types", "exp2_4types", seed=1)
+    fake_run(MP, "duo_retrain", "duo", seed=2)
+    for sel in ("random", "reversed", "uniform"):
+        swap_d_select(a4, sel)
+    swap_policies(a4, {"D256:k4": "C256:quad"})
+    swap_policies(a4, {"D256:k4": "D256:k1"})
+    vn = R / "vnbench"
+    for i, tag in enumerate(["mp_duo_retrain_B0.25", "mp_exp1_4types_B0.25", "mp_exp2_4types_B0.25",
+                             "mp_exp1_4types_textonly_B0.25", "mp_exp1_4types_videoonly_B0.25",
+                             "mp_exp1_4types_B0.25_swapDrandom", "mp_exp1_4types_B0.25_swapDreversed",
+                             "mp_exp1_4types_B0.25_swapDuniform", "mp_exp1_4types_B0.25_swapD256k4-C256quad",
+                             "mp_exp1_4types_B0.25_swapD256k4-D256k1", "7b_textgates_s0.75", "videog_v1_7b_r25"]):  # fmt: skip
+        write(vn / f"{tag}_f64.jsonl", rows_for(ids60, full, 0.25, i))
+    ordr = [{"id": f"o{i}", "type": "ord_edit1", "gt": "A", "pred": "A" if i % 2 else "B", "kv_fraction": 0.25} for i in range(30)]
+    for tag in ("7b_full_ord", "mp_duo_retrain_B0.25_ord", "mp_exp1_4types_B0.25_ord"):
+        write(vn / f"{tag}_f64.jsonl", ordr)
+    niah = [{"id": f"n{i}", "length": 4096, "score": float(i % 3 > 0), "kv_fraction": 0.25, "tokens": 4096} for i in range(9)]
+    for tag in ("7b_full", "mp_duo_retrain_B0.25", "mp_exp1_4types_B0.25", "mp_exp1_4types_textonly_B0.25", "7b_textgates_s0.75"):
+        write(R / f"niah/{tag}.jsonl", niah)
+    nx = [{"id": f"x{i}", "gt": "A", "pred": "A" if i % 4 else "C", "kv_fraction": 0.25} for i in range(10)]
+    for tag in ("7b_full", "mp_duo_retrain_B0.25", "mp_exp1_4types_B0.25"):
+        write(R / f"nextqa/{tag}_f32.jsonl", nx)
+    # training traces: new-style (health_trace + convergence) and an old log.txt-only run
+    for run in ("duo_retrain", "exp1_4types"):
+        tr = [{"step": s, "kind": "video" if s % 2 == 0 else "text", "distill": 0.1 / (s + 1), "mem": 0.5 - s / 400,
+               "entropy_tau1": 1.0 - s / 300, "finite": True} for s in range(150)]  # fmt: skip
+        write(MP / run / "health_trace.jsonl", tr)
+        (MP / run / "convergence.json").write_text(json.dumps({"snapshots": [20, 50, 100, 150], "pairs": [
+            {"from": a, "to": b, "r_jaccard": 0.8, "non_r_type_changed_frac": 0.1} for a, b in ((20, 50), (50, 100), (100, 150))],
+            "entropy_tau1": {"first_half_mean": 0.6, "second_half_mean": 0.55}}))  # fmt: skip
+    (MP / "exp1_3types").mkdir()
+    (MP / "exp1_3types/log.txt").write_text("".join(
+        f"step {s}: {'video' if s % 2 == 0 else 'text'} tokens 3000 n 50 tau 1.0 loss 0.5 distill {0.1 / (s + 1):.4f} mem 0.4 mem2 0.1 | x\n"
+        for s in range(20)))  # fmt: skip
+    assert len(mf.training_trace(MP / "exp1_3types")) == 20
+
+    mf.main()
+    t = (MP / "tables.md").read_text()
+    for section in ("## Training convergence", "## Training data", "## Head types per layer: exp1_4types",
+                    "## Head types per layer: exp2_4types", "## D controls", "## Learned heads: exp2_4types",
+                    "## Headline"):  # fmt: skip
+        assert section in t, section
+    d_ctrl = t.split("## D controls")[1].split("\n\n")[1]
+    for lab in ("swapDrandom", "swapDreversed", "swapDuniform", "swapD256k4-C256quad", "swapD256k4-D256k1"):
+        assert f"| {lab} |" in d_ctrl, lab
+    td = t.split("## Training data")[1].split("\n## ")[0]
+    assert "exp1_4types, text-only" in td and "original DuoAttention text gates" in td
+    assert "duo, text-only" not in td  # no files -> no row
+    a = json.loads(a12.read_text())
+    assert len(a["policies"]) == 12
+    learned = t.split("## Learned heads: exp2_4types")[1].split("\n## ")[0]
+    assert "policy counts" in learned
+    assert "| D128:k1 |" in t and "| S512 |" in t  # analytic KV rows
+    assert "mp_exp2_4types_B0.25" in t.split("## Headline")[1].split("\n## ")[0]
+    layers = t.split("## Head types per layer: exp1_4types")[1].split("\n\n")[1].splitlines()
+    assert len(layers) == 2 + 28 and all(sum(map(int, l.strip("|").split("|")[1:])) == 4 for l in layers[2:])

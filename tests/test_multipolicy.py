@@ -655,7 +655,7 @@ def test_health_resumed_run_and_separation():
     params = spec.init(4, 2, mx.full((4, 2), 0.5))
     trace = [{"step": i, "kind": "video", "distill": 1.0, "finite": True} for i in range(10, 21)]  # resumed at 10
     r = health_report(trace, spec, params, 0.5, 20)
-    assert r["healthy"] and "distill criterion skipped" in r["notes"][0]
+    assert r["healthy"] and any("distill criterion skipped" in n for n in r["notes"])
     assert r["non_r_type_logit_separation"]["types"] == ["S", "C"]
     assert r["non_r_type_logit_separation"]["max"] < 1e-6  # S and C start equal
     duo = GateSpec(parse_policies("R,S256"))

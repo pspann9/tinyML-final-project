@@ -585,6 +585,20 @@ def test_frame0_grid_real_geometry():
     assert MP.frame0_grid(fr) == [14 + p for p in (52, 143, 150, 100)] and fr.counts == (4, 4, 4)
 
 
+def test_comp_spec_for_ids_video_prompt():
+    """The eval/training entry point: video tokens -> D groups over 196-token
+    frames (+ one newline token), frame 0 partly inside the 64 sinks."""
+    vt = 99
+    ids = [1] * 14 + [vt] * (3 * 196 + 1) + [2] * 30
+    pols = parse_policies(MP.EXP1_4TYPES_POLICIES)
+    comp = comp_spec_for_ids(mx.array([ids]), pols, vt, 64)
+    (g,) = comp.d_groups
+    assert (g.frames.start, g.frames.tpf, g.frames.n_frames, g.frames.counts) == (14, 196, 3, (4, 4, 4))
+    assert comp.n_c == 3 and comp.n_extra == 3 + 12
+    assert comp.visible_from.tolist()[3:] == [14 + 196] * 4 + [14 + 2 * 196] * 4 + [14 + 3 * 196] * 4
+    assert comp.ext_win.tolist() == [0] * 3 + [256] * 12
+
+
 def test_quad_grouping_costs_and_dense():
     q4 = parse_policy("C256:quad")
     assert q4.kv_tokens() == parse_policy("D256:k4").kv_tokens() == 64 + 256 + 4 * 64

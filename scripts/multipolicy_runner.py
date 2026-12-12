@@ -18,6 +18,8 @@ Job lines (`#` starts a comment):
   train NAME POLICIES [extra train args]   e.g. train exp1_3types exp1 --steps 100 --frames 16
   assign RUN BUDGET [--allowed ...]        hard assignment -> RUN/assign_B<B>.json
   swap ASSIGN_JSON GROUPING                every C head -> GROUPING (no retraining)
+  swap ASSIGN_JSON D:SELECTION             every D head -> selection random / reversed / uniform
+  swap ASSIGN_JSON FROM=TO[,FROM=TO]       heads with policy FROM -> TO (e.g. D256:k4=C256:quad)
   vnbench TAG ASSIGN_JSON|none [args]      60-question subset, 64 frames (or --frames N); extension runs:
                                            --subset 100 --exclude-subset 60 (the 40 new ids of the nested 100)
   vnfull TAG ASSIGN_JSON|none [args]       all 150 VNBench retrieval questions, 64 frames
@@ -249,7 +251,13 @@ def do(line):
             extra[i] = path(extra[i])
         return run([PY, "-m", "videoqa.assign_multipolicy", run_dir, "--budget", budget] + extra, OUT / "assign.log") == 0
     if kind == "swap":
-        return run([PY, "-m", "videoqa.assign_multipolicy", path(a[0]), "--swap-c", a[1]], OUT / "assign.log") == 0
+        if "=" in a[1]:  # FROM=TO[,FROM=TO]: e.g. D256:k4=C256:quad (same heads, other policy)
+            opt = ["--swap", a[1]]
+        elif a[1].startswith("D:"):  # D:random / D:reversed / D:uniform: D selection controls
+            opt = ["--swap-d-select", a[1][2:]]
+        else:
+            opt = ["--swap-c", a[1]]
+        return run([PY, "-m", "videoqa.assign_multipolicy", path(a[0])] + opt, OUT / "assign.log") == 0
     if kind in ("vnbench", "vnord", "vnfull", "nextqa", "niah"):
         tag, aj, extra = a[0], path(a[1]), a[2:]
         res = result_file(kind, tag, line)

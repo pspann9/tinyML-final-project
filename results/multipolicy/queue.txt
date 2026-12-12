@@ -6,7 +6,6 @@ assign duo_retrain 0.25
 assign duo_retrain 0.5
 vnbench mp_duo_retrain_B0.25 duo_retrain/assign_B0.25.json
 vnbench mp_duo_retrain_B0.25_ext100 duo_retrain/assign_B0.25.json --subset 100 --exclude-subset 60
-vnbench mp_duo_retrain_B0.25_ext150 duo_retrain/assign_B0.25.json --subset 150 --exclude-subset 100
 vnbench init_meangates_B0.25 init_meangates/assign_B0.25.json
 niah mp_duo_retrain_B0.25 duo_retrain/assign_B0.25.json
 # NExT-QA is core (non-needle generalization): 100-question fixed subset, 32 frames, same R heads as the 64-frame B=0.25
@@ -22,7 +21,6 @@ vnbench mp_duo_retrain_B0.5 duo_retrain/assign_B0.5.json
 #   assign RUN 0.5
 #   vnbench mp_RUN_B0.25 RUN/assign_B0.25.json
 #   vnbench mp_RUN_B0.25_ext100 RUN/assign_B0.25.json --subset 100 --exclude-subset 60
-#   vnbench mp_RUN_B0.25_ext150 RUN/assign_B0.25.json --subset 150 --exclude-subset 100
 #   niah mp_RUN_B0.25 RUN/assign_B0.25.json
 #   assign RUN 0.25 --frames 32 --r-heads-from RUN/assign_B0.25.json
 #   nextqa mp_RUN_B0.25 RUN/assign_B0.25_f32.json
@@ -63,3 +61,6 @@ vnbench mp_duo_retrain_B0.5 duo_retrain/assign_B0.5.json
 # assign exp1_3types 0.15
 # vnbench mp_exp1_3types_B0.15 exp1_3types/assign_B0.15.json
 # vnbench mp_exp1_3types_B0.25_ext150 exp1_3types/assign_B0.25.json --subset 150 --exclude-subset 100
+# --- OPTIONAL, very end (only if time remains): extend the headline B=0.25 pair to all 150
+#     (insert the exp1_4types twin here too: vnbench mp_RUN_B0.25_ext150 RUN/assign_B0.25.json --subset 150 --exclude-subset 100)
+vnbench mp_duo_retrain_B0.25_ext150 duo_retrain/assign_B0.25.json --subset 150 --exclude-subset 100

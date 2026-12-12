@@ -1,0 +1,69 @@
+# Multi-policy queue (read top to bottom by scripts/multipolicy_runner.py; edit freely,
+# also while it runs: the runner re-reads this file before every job).
+# duo = R / S256. Exp1 (now 4 types R/S/C/D) lines get inserted once D is merged.
+train duo_retrain duo --steps 150 --frames 16 --reg-weight 0.5 --lr 0.1 --text-context-min 1024 --text-context-max 6144
+assign duo_retrain 0.25
+assign duo_retrain 0.5
+vnbench mp_duo_retrain_B0.25 duo_retrain/assign_B0.25.json
+vnbench mp_duo_retrain_B0.25_ext100 duo_retrain/assign_B0.25.json --subset 100 --exclude-subset 60
+niah mp_duo_retrain_B0.25 duo_retrain/assign_B0.25.json
+# NExT-QA is core (non-needle generalization): 100-question fixed subset, 32 frames, same R heads as the 64-frame B=0.25
+assign duo_retrain 0.25 --frames 32 --r-heads-from duo_retrain/assign_B0.25.json
+nextqa mp_duo_retrain_B0.25 duo_retrain/assign_B0.25_f32.json
+nextqa 7b_full none
+vnord 7b_full_ord none
+vnord mp_duo_retrain_B0.25_ord duo_retrain/assign_B0.25.json
+vnbench init_meangates_B0.25 init_meangates/assign_B0.25.json
+vnbench mp_duo_retrain_B0.5 duo_retrain/assign_B0.5.json
+# --- (exp1_4types lines go here). Core template (RUN = exp1_4types, POL = its policy preset):
+#   train RUN POL --steps <S> <frames args> --reg-weight 0.5 --lr 0.1 --text-context-min 1024 --text-context-max <T>
+#   assign RUN 0.25
+#   assign RUN 0.5
+#   vnbench mp_RUN_B0.25 RUN/assign_B0.25.json
+#   vnbench mp_RUN_B0.25_ext100 RUN/assign_B0.25.json --subset 100 --exclude-subset 60
+#   niah mp_RUN_B0.25 RUN/assign_B0.25.json
+#   assign RUN 0.25 --frames 32 --r-heads-from RUN/assign_B0.25.json
+#   nextqa mp_RUN_B0.25 RUN/assign_B0.25_f32.json
+#   vnord mp_RUN_B0.25_ord RUN/assign_B0.25.json
+#   vnbench mp_RUN_B0.5 RUN/assign_B0.5.json
+# --- later: duo secondary items (uncomment when exp1_4types is queued)
+# efficiency full
+# efficiency duo_B0.25 --duo-assignment duo_retrain/assign_B0.25.json
+# assign duo_retrain 0.25 --frames 16 --r-heads-from duo_retrain/assign_B0.25.json
+# vnbench mp_duo_retrain_B0.25 duo_retrain/assign_B0.25_f16.json --frames 16
+# vnbench mp_duo_retrain_B0.25 duo_retrain/assign_B0.25_f32.json --frames 32
+# --- FALLBACK 3-type core: the runner uncomments these and moves them to the head of the queue at
+#     Sat 02:00 if results/multipolicy/D_READY does not exist (and no exp1_4types line is queued).
+# train exp1_3types exp1 --steps 150 --frames 16 --reg-weight 0.5 --lr 0.1 --text-context-min 1024 --text-context-max 6144
+# assign exp1_3types 0.25
+# assign exp1_3types 0.5
+# vnbench mp_exp1_3types_B0.25 exp1_3types/assign_B0.25.json
+# vnbench mp_exp1_3types_B0.25_ext100 exp1_3types/assign_B0.25.json --subset 100 --exclude-subset 60
+# niah mp_exp1_3types_B0.25 exp1_3types/assign_B0.25.json
+# assign exp1_3types 0.25 --frames 32 --r-heads-from exp1_3types/assign_B0.25.json
+# nextqa mp_exp1_3types_B0.25 exp1_3types/assign_B0.25_f32.json
+# vnord mp_exp1_3types_B0.25_ord exp1_3types/assign_B0.25.json
+# vnbench mp_exp1_3types_B0.5 exp1_3types/assign_B0.5.json
+# --- later/optional 3-type secondary items (never auto-inserted)
+# swap exp1_3types/assign_B0.25.json global
+# swap exp1_3types/assign_B0.25.json 4frames
+# swap exp1_3types/assign_B0.25.json strided16
+# vnbench mp_exp1_3types_B0.25_swapCglobal exp1_3types/assign_B0.25_swapCglobal.json
+# vnord mp_exp1_3types_B0.25_swapCglobal_ord exp1_3types/assign_B0.25_swapCglobal.json
+# profile
+# analysis exp1_3types/assign_B0.25.json
+# efficiency exp1_B0.25 --assignment exp1_3types/assign_B0.25.json
+# vnbench mp_exp1_3types_B0.25_swapC4frames exp1_3types/assign_B0.25_swapC4frames.json
+# vnbench mp_exp1_3types_B0.25_swapCstrided16 exp1_3types/assign_B0.25_swapCstrided16.json
+# assign exp1_3types 0.25 --frames 16 --r-heads-from exp1_3types/assign_B0.25.json
+# vnbench mp_exp1_3types_B0.25 exp1_3types/assign_B0.25_f16.json --frames 16
+# vnbench mp_exp1_3types_B0.25 exp1_3types/assign_B0.25_f32.json --frames 32
+# assign exp1_3types 0.15
+# vnbench mp_exp1_3types_B0.15 exp1_3types/assign_B0.15.json
+# vnbench mp_exp1_3types_B0.25_ext150 exp1_3types/assign_B0.25.json --subset 150 --exclude-subset 100
+# --- OPTIONAL, very end (only if time remains): extend the headline B=0.25 pair to all 150
+#     (insert the exp1_4types twin here too: vnbench mp_RUN_B0.25_ext150 RUN/assign_B0.25.json --subset 150 --exclude-subset 100)
+vnbench mp_duo_retrain_B0.25_ext150 duo_retrain/assign_B0.25.json --subset 150 --exclude-subset 100
+# --- LAST: third budget point B=0.15 (duo; the exp1_4types twin goes here too)
+assign duo_retrain 0.15
+vnbench mp_duo_retrain_B0.15 duo_retrain/assign_B0.15.json

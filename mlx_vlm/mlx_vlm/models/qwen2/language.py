@@ -12,6 +12,7 @@ from ..base import (
 from ..mlp import SwiGLUMLP as MLP
 from ..rope_utils import initialize_rope
 from .config import ModelConfig
+from .duoattention.pooled import PooledConfig, pooled_kv
 from .duoattention.streaming import streaming_attention
 
 
@@ -96,6 +97,9 @@ class DuoAttention(Attention):
         self._retrieval_first = True
         self.sink_size = 64
         self.recent_size = 256
+        # Opt-in pooled-frame keys for streaming heads (duoattention/pooled.py).
+        self.pooled = PooledConfig()
+        self.pooled_frames = None
 
     @property
     def num_ret_heads(self) -> int:
@@ -144,6 +148,7 @@ class DuoAttention(Attention):
         values = values.reshape(B, L, self.n_kv_heads, -1).transpose(0, 2, 1, 3)
 
         offset = cache.offset if cache is not None else 0
+        keys_pre = keys
         queries = self.rope(queries, offset=offset)
         keys = self.rope(keys, offset=offset)
 
@@ -165,6 +170,17 @@ class DuoAttention(Attention):
         if n_str == 0:
             q_s = k_s = v_s = None
 
+        # Pooled-frame branch: built from this call's new streaming keys.
+        pooled = None
+        if n_str and self.pooled.p and self.pooled_frames is not None and L > 1:
+            _, k_s_pre = blocks(keys_pre, 1)
+            pooled = pooled_kv(
+                k_s, k_s_pre, v_s, self.pooled_frames, self.pooled, offset, self.rope,
+                self.sink_size, self.recent_size,
+            )
+            if cache is not None:
+                cache.pooled = pooled[0], pooled[1], pooled[3]
+
         retrieval_mask = mask
         if cache is not None:
             k_s, v_s, k_r, v_r = cache.update_and_fetch(k_s, v_s, k_r, v_r)
@@ -178,13 +194,36 @@ class DuoAttention(Attention):
             if L == 1 and cache is not None:
                 # Decoding: the streaming cache holds exactly sink + recent
                 # tokens (in rotated order), all of them visible.
+                mask_s = None
+                if getattr(cache, "pooled", None) is not None:
+                    # Every frame is complete: all pooled tokens are visible.
+                    pk, pv, bias = cache.pooled
+                    n = k_s.shape[2]
+                    k_s = mx.concatenate([k_s, pk], axis=2)
+                    v_s = mx.concatenate([v_s, pv], axis=2)
+                    if bias:
+                        mask_s = mx.concatenate(
+                            [mx.zeros((n,), q_s.dtype), mx.full((pk.shape[2],), bias, q_s.dtype)]
+                        )[None]
                 out_s = mx.fast.scaled_dot_product_attention(
-                    q_s, k_s, v_s, scale=self.scale, mask=None
+                    q_s, k_s, v_s, scale=self.scale, mask=mask_s
                 )
             else:
                 # Prefill (or no cache): only sink + recent keys per query.
+                extra = {}
+                if pooled is not None:
+                    pk, pv, visible_from, bias = pooled
+                    # streaming_attention's key index of position P is
+                    # (K - L) + (P - offset).
+                    first_query = k_s.shape[2] - L
+                    extra = dict(
+                        extra_keys=pk,
+                        extra_values=pv,
+                        extra_visible_from=visible_from - offset + first_query,
+                        extra_bias=bias,
+                    )
                 out_s = streaming_attention(
-                    q_s, k_s, v_s, self.scale, self.sink_size, self.recent_size
+                    q_s, k_s, v_s, self.scale, self.sink_size, self.recent_size, **extra
                 )
 
         if out_r is None or out_s is None:

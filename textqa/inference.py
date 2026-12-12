@@ -16,13 +16,31 @@ import argparse
 import json
 import time
 
-from videoqa.inference import MODEL_ID, RESULTS_DIR, parse_heads  # also puts mlx_vlm on the path
+from pathlib import Path
+
+from videoqa.inference import (  # also puts mlx_vlm on the path
+    MODEL_ID,
+    RESULTS_DIR,
+    check_resume,
+    kv_accounting,
+    parse_heads,
+    run_signature,
+)
 
 import mlx.core as mx  # noqa: E402
 
 from mlx_vlm import load  # noqa: E402
 from mlx_vlm.models.cache import cache_nbytes  # noqa: E402
 from mlx_vlm.models.qwen2.duoattention.head_selection import set_duo_attention  # noqa: E402
+from mlx_vlm.models.qwen2.duoattention.multipolicy import (  # noqa: E402
+    kv_dims,
+    SINK,
+    TOKENS_PER_FRAME,
+    assignment_weights,
+    comp_spec_for_ids,
+    multipolicy_forward,
+    parse_policies,
+)
 from mlx_vlm.prompt_utils import apply_chat_template  # noqa: E402
 
 from textqa.niah import TASKS, make_samples, ruler_score, score  # noqa: E402
@@ -61,6 +79,37 @@ def generate(model, processor, prompt, max_new_tokens):
     return tok.decode(out), kv_bytes, ids.shape[1]
 
 
+def generate_assignment(model, processor, prompt, max_new_tokens, mp):
+    """Like `generate`, with per-head policies simulated by masks (C segments
+    are 196-token blocks of the prompt). KV is accounted analytically."""
+    tok = processor.tokenizer
+    ids = mx.array([tok.encode(prompt, add_special_tokens=False)])
+    lm = model.language_model
+    pols, w = mp["policies"], mp["weights"]
+    comp = comp_spec_for_ids(ids, pols, None)
+    cache = [{} for _ in lm.layers]
+
+    def logits(hidden):
+        if lm.config.tie_word_embeddings:
+            return lm.model.embed_tokens.as_linear(hidden)
+        return lm.lm_head(hidden)
+
+    def step(x):
+        return multipolicy_forward(lm, x, w, pols, comp, checkpoint=False, hard=True, cache=cache)[:, -1]
+
+    hidden = step(ids)
+    out = []
+    for _ in range(max_new_tokens):
+        token = int(mx.argmax(logits(hidden), axis=-1).item())
+        if token == tok.eos_token_id:
+            break
+        out.append(token)
+        hidden = step(mx.array([[token]]))
+    L = ids.shape[1]
+    acct = kv_accounting(mp["assignment"], pols, max(0, (L - SINK) // TOKENS_PER_FRAME), L, kv_dims(lm)[0], video=False)
+    return tok.decode(out), acct, L
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--name", required=True, help="output: results/niah/<name>.jsonl")
@@ -73,7 +122,11 @@ def main():
     p.add_argument("--duo-heads", default=None)
     p.add_argument("--sink-size", type=int, default=64)
     p.add_argument("--recent-size", type=int, default=256)
+    p.add_argument("--assignment", default=None, help="per-head multi-policy assignment JSON (videoqa.assign_multipolicy)")
     args = p.parse_args()
+    sig = run_signature(args)
+    out = RESULTS_DIR / "niah" / f"{args.name}.jsonl"
+    prior = check_resume(out, sig)  # refuses rows from another configuration
 
     # MLX otherwise keeps freed buffers cached; on the 4-bit 7B at 16K that
     # grew the process from ~8 GB to 12+ GB and into swap. Results unchanged.
@@ -82,6 +135,13 @@ def main():
     model, processor = load(args.model)
     lm = model.language_model
     duo = args.sparsity is not None or args.duo_heads is not None
+    mp = None
+    if args.assignment:
+        if duo:
+            p.error("--assignment replaces --sparsity/--gates/--duo-heads")
+        spec = json.loads(Path(args.assignment).read_text())
+        pols = parse_policies(spec["policies"])
+        mp = {"policies": pols, "assignment": spec["assignment"], "weights": assignment_weights(spec["assignment"], pols)}
     set_duo_attention(
         lm,
         duo,
@@ -91,7 +151,9 @@ def main():
         sparsity=args.sparsity,
         gates_path=args.gates,
     )
-    if duo:
+    if mp is not None:
+        print(f"Multi-policy assignment {args.assignment}: {spec['counts']}")
+    elif duo:
         kept = sum(layer.self_attn.num_ret_heads for layer in lm.layers)
         print(f"DuoAttention: {kept}/{len(lm.layers) * lm.layers[0].self_attn.n_kv_heads} retrieval heads")
     else:
@@ -105,11 +167,8 @@ def main():
         count_tokens=lambda text: len(tok.encode(text, add_special_tokens=False)),
         wrap=lambda question: apply_chat_template(processor, model.config, question, num_images=0),
     )
-    out = RESULTS_DIR / "niah" / f"{args.name}.jsonl"
     out.parent.mkdir(parents=True, exist_ok=True)
-    done = set()
-    if out.exists():  # resume: skip prompts already answered
-        done = {r["id"] for r in map(json.loads, out.read_text().splitlines())}
+    done = {r["id"] for r in prior}  # resume: skip prompts already answered
 
     total = correct = 0
     with open(out, "a") as f:
@@ -117,13 +176,20 @@ def main():
             if s["id"] in done:
                 continue
             start = time.time()
-            pred, kv_bytes, tokens = generate(model, processor, s["prompt"], s["max_new_tokens"])
+            extra = {}
+            if mp is not None:
+                pred, extra, tokens = generate_assignment(model, processor, s["prompt"], s["max_new_tokens"], mp)
+                kv_bytes = extra.pop("kv_bytes")
+            else:
+                pred, kv_bytes, tokens = generate(model, processor, s["prompt"], s["max_new_tokens"])
             result = {
                 "id": s["id"], "task": s["task"], "length": s["length"], "depth": s["depth"],
                 "tokens": tokens, "gt": s["answer"], "pred": pred, "score": score(pred, s["answer"], s["kind"]),
                 "ruler_score": ruler_score(pred, s["answer"]),
                 "kv_bytes": kv_bytes, "seconds": round(time.time() - start, 2),
             }  # fmt: skip
+            result.update(extra)
+            result["run_sig"] = sig
             f.write(json.dumps(result) + "\n")
             f.flush()
             correct += result["score"]

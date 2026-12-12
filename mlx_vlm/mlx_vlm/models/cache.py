@@ -989,17 +989,24 @@ class DuoKVCache(_BaseCache):
         self.retrieval = KVCache()
         self.streaming = RotatingKVCache(max_size=max_size, keep=sink_size)
         self.offset = 0
-        
+        # Optional pooled-frame (keys, values, logit bias) for the streaming
+        # heads, set by DuoAttention when the pooled branch is on.
+        self.pooled = None
+
     @property
     def nbytes(self):
-        return self.retrieval.nbytes + self.streaming.nbytes
+        pooled = 0 if self.pooled is None else self.pooled[0].nbytes + self.pooled[1].nbytes
+        return self.retrieval.nbytes + self.streaming.nbytes + pooled
     
     def empty(self):
         return self.streaming.empty() and self.retrieval.empty()
     
     @property
     def state(self):
-        return [c.state for c in (self.retrieval, self.streaming) if not c.empty()]
+        state = [c.state for c in (self.retrieval, self.streaming) if not c.empty()]
+        if self.pooled is not None:
+            state.append(self.pooled[:2])
+        return state
 
     def update_and_fetch(self, k_s, v_s, k_r, v_r):
         def in_use(k):

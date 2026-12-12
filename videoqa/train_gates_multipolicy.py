@@ -42,7 +42,9 @@ from mlx_vlm.models.qwen2.duoattention.data import (  # noqa: E402
 from mlx_vlm.models.qwen2.duoattention.loss import distill_loss  # noqa: E402
 from mlx_vlm.models.qwen2.duoattention.multipolicy import (  # noqa: E402
     DUO_POLICIES,
+    EXP1_4TYPES_POLICIES,
     EXP1_POLICIES,
+    EXP2_4TYPES_POLICIES,
     EXP2_POLICIES,
     FLAT5_POLICIES,
     GateSpec,
@@ -55,7 +57,8 @@ from mlx_vlm.models.qwen2.duoattention.multipolicy import (  # noqa: E402
     policy_costs,
 )
 
-PRESETS = {"exp1": EXP1_POLICIES, "duo": DUO_POLICIES, "exp2": EXP2_POLICIES, "flat5": FLAT5_POLICIES}
+PRESETS = {"exp1": EXP1_POLICIES, "exp1_4types": EXP1_4TYPES_POLICIES, "duo": DUO_POLICIES, "exp2": EXP2_POLICIES,
+           "exp2_4types": EXP2_4TYPES_POLICIES, "flat5": FLAT5_POLICIES}  # fmt: skip
 OUT_DIR = ROOT / "results" / "multipolicy"
 
 

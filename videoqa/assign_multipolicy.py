@@ -28,6 +28,7 @@ from mlx_vlm.models.qwen2.duoattention.multipolicy import (
     hard_assignment,
     log_weights_from_probs,
     parse_policies,
+    parse_policy,
 )
 
 
@@ -80,6 +81,49 @@ def swap_c(assign_path, grouping, out=None):
     out.write_text(json.dumps(res))
     print(f"{out}: kv fraction {res['kv_fraction']:.4f} counts {counts} types {type_counts}")
     return out
+
+
+def swap_policies(assign_path, mapping, out=None, tag=None):
+    """Same heads, every head with policy FROM now uses TO (no retraining):
+    mapping {FROM: TO} of policy names, e.g. {"D256:k4": "D256:k4:random"}
+    (selection controls), {"D256:k4": "C256:frame"} (D heads -> C64 at 64
+    frames), {"C256:frame": "D256:k4"}, {"D256:k4": "D256:k1"}."""
+    src = json.loads(Path(assign_path).read_text())
+    old = parse_policies(src["policies"])
+    by = {p.name: p for p in old}
+    mapping = {parse_policy(a).name: parse_policy(b) for a, b in mapping.items()}
+    missing = set(mapping) - set(by)
+    if missing:
+        raise ValueError(f"{sorted(missing)} not in {sorted(by)}")
+    new = list(dict.fromkeys(mapping.get(p.name, p) for p in old))
+    names = [[mapping[n].name if n in mapping else n for n in row] for row in src["assignment"]]
+    res = dict(src)
+    for k in ("log_w_tau1", "p_param", "p_type", "types", "options", "r_margin_tau1"):
+        res.pop(k, None)  # refer to the source policy list
+    counts, type_counts = summarize(names)
+    frames, total = src.get("eval_frames", EVAL_FRAMES), src.get("eval_tokens", EVAL_TOKENS)
+    res.update(policies=[p.name for p in new], assignment=names, counts=counts, type_counts=type_counts,
+               kv_fraction=kv_fraction(names, new, frames, total), swapped_from=str(assign_path),
+               swap={a: b.name for a, b in mapping.items()})  # fmt: skip
+    if tag is None:
+        tag = "_".join(f"{a}-{b.name}" for a, b in mapping.items()).replace(":", "")
+    out = Path(out) if out else Path(assign_path).with_name(Path(assign_path).stem + f"_swap{tag}.json")
+    out.write_text(json.dumps(res))
+    print(f"{out}: kv fraction {res['kv_fraction']:.4f} counts {counts} types {type_counts}")
+    return out
+
+
+def swap_d_select(assign_path, select, out=None):
+    """Every D head keeps W, k_f and sim but uses selection `select`
+    (random / reversed / uniform / novelty): eval-only controls."""
+    src = json.loads(Path(assign_path).read_text())
+    mapping = {}
+    for p in parse_policies(src["policies"]):
+        if p.kind == "D":
+            mapping[p.name] = Policy("D", p.window, k_f=p.k_f, sim=p.sim, select=select).name
+    if not mapping:
+        raise ValueError(f"no D policy in {assign_path}")
+    return swap_policies(assign_path, mapping, out, tag=f"D{select}")
 
 
 def eval_tokens(frames):
@@ -186,6 +230,10 @@ if __name__ == "__main__":
     p.add_argument("run_dir", nargs="?", help="run folder, or with --swap-c an assignment json")
     p.add_argument("--budget", type=float, default=None, help="fraction of full KV, e.g. 0.25")
     p.add_argument("--swap-c", default=None, help="rewrite an assignment json: every C head uses this grouping")
+    p.add_argument("--swap-d-select", default=None, choices=["novelty", "reversed", "random", "uniform"],
+                   help="rewrite an assignment json: every D head uses this selection (eval-only controls)")
+    p.add_argument("--swap", default=None, metavar="FROM=TO[,FROM=TO]",
+                   help="rewrite an assignment json: heads with policy FROM use TO, e.g. D256:k4=C256:frame")
     p.add_argument("--allowed", default=None, help="comma-separated policy subset (ablations)")
     p.add_argument("--tag", default=None, help="suffix for the output name")
     p.add_argument("--out", default=None)
@@ -207,6 +255,12 @@ if __name__ == "__main__":
         raise SystemExit
     if a.swap_c:
         swap_c(a.run_dir, a.swap_c, a.out)
+        raise SystemExit
+    if a.swap_d_select:
+        swap_d_select(a.run_dir, a.swap_d_select, a.out)
+        raise SystemExit
+    if a.swap:
+        swap_policies(a.run_dir, dict(x.split("=", 1) for x in a.swap.split(",")), a.out)
         raise SystemExit
     if a.budget is None and not a.r_heads_from:
         p.error("--budget is required")

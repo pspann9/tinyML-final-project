@@ -177,3 +177,39 @@ def test_f32_trained_run_is_its_own_method(tmp_path):
     row = next(l for l in nested.splitlines() if l.startswith("| mp_exp1_4types_f32_B0.25 | 100 |"))
     assert row.count("p=") == 3  # vs full, vs duo, vs the 16-frame-trained twin
     assert next(l for l in nested.splitlines() if l.startswith("| mp_exp1_4types_B0.25 | 100 |")).count("p=") == 2
+
+
+def test_ord60_table(tmp_path):
+    spec_ = importlib.util.spec_from_file_location("mf4", ROOT / "results/multipolicy/make_figures.py")
+    mf = importlib.util.module_from_spec(spec_)
+    spec_.loader.exec_module(mf)
+    mf.R = tmp_path / "results"
+    vn = mf.R / "vnbench"
+    tasks = ("ord_edit1", "ord_insert1", "ord_insert2")
+    ids = [(f"o{t}_{i}", t) for t in tasks for i in range(20)]
+    sharp, flat = [8.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]
+
+    def rows(right, logits):
+        return [{"id": i, "type": t, "gt": "A", "pred": "A" if k in right else "B", "logits": logits, "kv_fraction": 0.25}
+                for k, (i, t) in enumerate(ids)]  # fmt: skip
+
+    write(vn / "7b_full_ord60_f64.jsonl", rows(range(60), sharp))
+    write(vn / "mp_duo_retrain_B0.25_ord60_f64.jsonl", rows(range(40), flat))
+    write(vn / "mp_exp1_4types_B0.25_ord60_f64.jsonl", rows(range(50), sharp))
+    write(vn / "mp_exp2_4types_B0.25_ord60_f64.jsonl", rows(range(45), flat))
+    write(vn / "mp_duo_retrain_B0.25_ord_f64.jsonl", rows(range(30), flat)[:30])  # 30-question file: not in this table
+    out = []
+    mf.ord60_table(out)
+    t = "\n".join(out)
+    line = lambda name: next(l for l in out if l.startswith(f"| {name} |"))
+    assert "_ord_f64" not in t and "| mp_duo_retrain_B0.25_ord |" not in t
+    p = np.exp(8.0) / (np.exp(8.0) + 3)
+    kl_flat = p * np.log(p / 0.25) + (1 - p) * np.log((1 - p) / 3 / 0.25)
+    cells = [c.strip() for c in line("mp_duo_retrain_B0.25_ord60").strip("|").split("|")]
+    assert cells[1] == "60" and cells[2] == "0.667" and cells[6] == "0/20, p=1.91e-06" and cells[7] == f"{kl_flat:.3f}"
+    assert cells[8] == "" and cells[9] == ""  # duo vs itself: blank
+    cells = [c.strip() for c in line("mp_exp1_4types_B0.25_ord60").strip("|").split("|")]
+    assert cells[7] == "0.000" and cells[8] == "10/0, p=0.00195" and cells[9] == f"{-kl_flat:+.3f}"
+    cells = [c.strip() for c in line("mp_exp2_4types_B0.25_ord60").strip("|").split("|")]
+    assert cells[8] == "5/0, p=0.0625" and cells[9] == "+0.000"
+    assert [c.strip() for c in line("7b_full_ord60").strip("|").split("|")][6:10] == ["", "", "", ""]

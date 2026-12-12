@@ -10,6 +10,12 @@ A policy is (kind, W, grouping):
              logit (RazorAttention-style; exact if q.k is constant in the
              segment, a Jensen lower bound otherwise).
 
+  D(W, k_f)  S(W) plus k_f EXACT tokens per video frame (redundancy-aware
+             sparse retrieval): per KV head and frame, the k_f patches whose
+             pre-RoPE key changed most since the same patch of the previous
+             frame (novelty 1 - cos), with their true post-RoPE K/V and no
+             logit bias. See "Head type D" below.
+
 Groupings are defined by density, so a policy means the same at 16 training
 frames and 64 eval frames:
   global     one segment over all frames (Razor)
@@ -33,6 +39,38 @@ softmax(. / tau). The non-R branches share sink + recent keys, so they are
 computed in one blockwise pass (`mixed_local_attention`): one score matrix,
 one exp with a shared max, a per-branch normaliser Z_i, and the mix weights
 w_i / Z_i folded in before the value products. No dense L x L masks.
+
+Head type D (sparse exact retrieval), D(W, k_f[, sim][, selection]):
+  * novelty n[h, t, p] = 1 - cos(k~[h, t, p], k~[h, t-1, p]), k~ = the KV
+    head's PRE-RoPE key (RoPE would make the same content at two frames
+    look different), CENTRED: minus the head's mean k~ over all of the
+    video's frame tokens in the prompt (Qwen2's k_proj bias pushes raw
+    cosines towards 1). Frame 0 has no predecessor: n = 1 - cos(k~[h, 0, p],
+    mean over frame 0's tokens of k~), on centred keys (its most
+    distinctive patches). sim "kv": cos = 0.5 cos_K + 0.5 cos_V (V has no
+    RoPE, centred the same way). Note: the centring mean uses every frame
+    of the prompt, so frame t's selection depends (weakly, through one mean
+    vector) on later frames; the selection is fixed at prefill.
+  * no gradient through the selection (stop_gradient; the indices are
+    integers); the gathered K/V are the real keys and values.
+  * per frame keep the k_f eligible patches of highest novelty; eligible =
+    not a sink token (frame 0 patches inside the sinks are visible anyway)
+    and inside the prompt. Their post-RoPE K/V become extra keys (bias 0).
+  * visibility of a selected token j for query i, per KV head (each head
+    selects its own tokens): j >= n_sink AND i - j >= W (j has left that
+    head's recent window, so no key is counted twice: D attends to the
+    UNION of sinks, window and selection) AND j's frame is complete before
+    i (same rule as C segments; implied by i - j >= W when W >= 196, kept
+    for small W). Masks are (query block x E) per head, never L x L.
+  * text adds nothing: on text-only prompts there are no D tokens and
+    D(W, k) == S(W) exactly.
+  * selections are pluggable (`D_SELECTORS`: (pre-RoPE keys, values, frame
+    layout) -> token positions per head): "novelty" (default), and the
+    eval-only controls "reversed" (the k_f LEAST novel patches), "random"
+    (k_f random patches per frame, seeded per layer, head and frame) and
+    "uniform" (k_f patches evenly spaced in raster order, the same for
+    every head). Text tokens are never candidates.
+  * cost per head: sink + W + k_f x frames (64 + 256 + 4 x 64 at eval).
 
 Stretch hooks (not used yet):
   * variable W: just put e.g. S512 or C128:frame in the policy list; the
@@ -58,17 +96,29 @@ EVAL_FRAMES = 64
 # question tokens (median over VNBench test rows): the "~12.6k" eval length.
 EVAL_TOKENS = EVAL_FRAMES * TOKENS_PER_FRAME + 1 + 14 + 61
 GROUPINGS = ("global", "4frames", "frame", "strided16")
+D_SIMS = ("key", "kv")
+D_SELECTIONS = ("novelty", "reversed", "random", "uniform")
+D_KV_ALPHA = 0.5  # sim "kv": alpha cos_K + (1 - alpha) cos_V
+D_RANDOM_SEED = 0
 
 
 @dataclass(frozen=True)
 class Policy:
-    kind: str  # "R", "S" or "C"
-    window: int = 0  # recent window W (S and C)
+    kind: str  # "R", "S", "C" or "D"
+    window: int = 0  # recent window W (S, C and D)
     grouping: str = ""  # C only
+    k_f: int = 0  # D only: exact tokens per frame
+    sim: str = ""  # D only: "key" or "kv"
+    select: str = ""  # D only: "novelty", "random" or "uniform"
 
     def __post_init__(self):
-        if self.kind not in ("R", "S", "C"):
-            raise ValueError(f"policy kind must be R, S or C, got {self.kind}")
+        if self.kind not in ("R", "S", "C", "D"):
+            raise ValueError(f"policy kind must be R, S, C or D, got {self.kind}")
+        if self.kind == "D":
+            if self.k_f < 1 or self.sim not in D_SIMS or self.select not in D_SELECTIONS:
+                raise ValueError(f"D needs k_f >= 1, sim in {D_SIMS}, select in {D_SELECTIONS}")
+        elif self.k_f or self.sim or self.select:
+            raise ValueError("k_f / sim / select are for D policies only")
         if self.kind != "R" and self.window < 1:
             raise ValueError(f"{self.kind} needs a window W >= 1")
         if self.kind == "C" and self.grouping not in GROUPINGS:
@@ -80,6 +130,9 @@ class Policy:
             return "R"
         if self.kind == "S":
             return f"S{self.window}"
+        if self.kind == "D":
+            return f"D{self.window}:k{self.k_f}" + (":kv" if self.sim == "kv" else "") + (
+                f":{self.select}" if self.select != "novelty" else "")  # fmt: skip
         return f"C{self.window}:{self.grouping}"
 
     def kv_tokens(self, n_frames: int = EVAL_FRAMES, total_tokens: int = EVAL_TOKENS, sink: int = SINK) -> int:
@@ -90,6 +143,8 @@ class Policy:
         local = min(sink + self.window, total_tokens)
         if self.kind == "S":
             return local
+        if self.kind == "D":
+            return local + self.k_f * max(n_frames, 0)
         return local + n_segments(self.grouping, n_frames)
 
 
@@ -103,7 +158,15 @@ def parse_policy(s: str) -> Policy:
     m = re.fullmatch(r"C(\d+):(\w+)", s)
     if m:
         return Policy("C", int(m.group(1)), m.group(2))
-    raise ValueError(f"can't parse policy {s!r} (use R, S256, C256:frame, ...)")
+    m = re.fullmatch(r"D(\d+):k(\d+)((?::\w+)*)", s)
+    if m:
+        opts = [o for o in m.group(3).split(":") if o]
+        sim = [o for o in opts if o in D_SIMS]
+        sel = [o for o in opts if o in D_SELECTIONS]
+        if len(sim) > 1 or len(sel) > 1 or len(sim) + len(sel) != len(opts):
+            raise ValueError(f"can't parse D options {opts} (sim {D_SIMS}, selection {D_SELECTIONS})")
+        return Policy("D", int(m.group(1)), k_f=int(m.group(2)), sim=(sim or ["key"])[0], select=(sel or ["novelty"])[0])
+    raise ValueError(f"can't parse policy {s!r} (use R, S256, C256:frame, D256:k4, ...)")
 
 
 def parse_policies(spec) -> List[Policy]:
@@ -127,6 +190,8 @@ EXP2_POLICIES = (
 )
 # The original 5-branch list from the brief.
 FLAT5_POLICIES = "R,S256,C256:global,C256:4frames,C256:frame"
+# Exp1 + head type D (sparse exact retrieval, 4 tokens per frame).
+EXP1_4TYPES_POLICIES = "R,S256,C256:frame,D256:k4"
 
 
 def n_segments(grouping: str, n_frames: int) -> int:
@@ -183,14 +248,51 @@ def text_frame_spans(length: int, sink: int = SINK, block: int = TOKENS_PER_FRAM
     return [(sink + i * block, sink + (i + 1) * block) for i in range(n)]
 
 
+@dataclass(frozen=True)
+class DFrames:
+    """Video frames of one prompt as seen by a D policy.
+
+    start, tpf, n_frames: frame t holds positions start + t*tpf + [0, tpf).
+    eligible: (n_frames, tpf) bool, selectable (not a sink, inside the prompt).
+    counts: tokens selected per frame, min(k_f, eligible in the frame).
+    length: prompt length."""
+
+    start: int
+    tpf: int
+    n_frames: int
+    eligible: np.ndarray
+    counts: tuple
+    length: int
+
+    @property
+    def n_tokens(self) -> int:
+        return int(sum(self.counts))
+
+
+@dataclass(frozen=True)
+class DGroup:
+    """The selected tokens of one D policy: columns [offset, offset + n) of
+    the extra tokens (after the C summaries), owned by local policy `local`."""
+
+    policy: "Policy"
+    local: int
+    offset: int
+    frames: DFrames
+
+
 @dataclass
 class CompSpec:
-    """Compensation tokens for one prompt and one policy list.
+    """Extra (non-window) tokens for one prompt and one policy list: the C
+    compensation summaries, then the D policies' selected exact tokens.
 
-    avg: (E, L) float32 averaging matrix (row e = 1/n on segment e's tokens)
-    bias: (E,) ln(n) per token
+    avg: (E_c, L) float32 averaging matrix (row e = 1/n on segment e's tokens)
+    bias: (E,) ln(n) per summary, 0 per D token
     visible_from: (E,) first position that may see token e
     member: (P_local, E) float32, 1 where local policy i uses token e
+    d_groups: D policies' token groups (empty without D: then E = E_c and
+        everything is as before head type D existed)
+    ext_win: (E,) int32, 0 for summaries and W for a D token, which is
+        hidden from queries less than W after it (it is in their window)
     """
 
     avg: mx.array
@@ -198,18 +300,42 @@ class CompSpec:
     visible_from: mx.array
     member: mx.array
     sizes: List[int]
+    d_groups: tuple = ()
+    ext_win: Optional[mx.array] = None
 
     @property
     def n_extra(self) -> int:
-        return int(self.avg.shape[0])
+        return int(self.bias.shape[0])
+
+    @property
+    def n_c(self) -> int:
+        return int(self.avg.shape[0]) if self.avg is not None else 0
 
 
-def build_comp_spec(frame_spans, length: int, policies, sink: int = SINK) -> Optional[CompSpec]:
-    """Segments for every grouping used by the C policies. Returns None when
-    no policy is a C policy. `policies` may include R (it is skipped: the
-    member rows follow the order of the non-R policies)."""
+def d_frames(frame_spans, length: int, k_f: int, sink: int = SINK) -> Optional[DFrames]:
+    """DFrames of equal-size contiguous video frames (None without frames)."""
+    if not frame_spans:
+        return None
+    start, tpf = frame_spans[0][0], frame_spans[0][1] - frame_spans[0][0]
+    if any(b - a != tpf or a != start + i * tpf for i, (a, b) in enumerate(frame_spans)):
+        raise ValueError("D needs contiguous frames of equal size")
+    pos = start + np.arange(len(frame_spans))[:, None] * tpf + np.arange(tpf)[None]
+    elig = (pos >= sink) & (pos < length)
+    counts = tuple(int(min(k_f, n)) for n in elig.sum(1))
+    return DFrames(start, tpf, len(frame_spans), elig, counts, length)
+
+
+def build_comp_spec(frame_spans, length: int, policies, sink: int = SINK, video: bool = True) -> Optional[CompSpec]:
+    """Segments for every grouping used by the C policies, then the selected
+    tokens of every D policy (video frames only: `video=False` for text-only
+    prompts, where D == S). Returns None when there are no extra tokens.
+    `policies` may include R (it is skipped: the member rows follow the
+    order of the non-R policies)."""
     local = [p for p in policies if p.kind != "R"]
     groupings = sorted({p.grouping for p in local if p.kind == "C"}, key=GROUPINGS.index)
+    d_pols = [(i, p) for i, p in enumerate(local) if p.kind == "D"] if video else []
+    if d_pols:
+        return _build_spec_with_d(frame_spans, length, local, groupings, d_pols, sink)
     if not groupings:
         return None
     rows, bias, vis, sizes, owner = [], [], [], [], []
@@ -236,6 +362,162 @@ def build_comp_spec(frame_spans, length: int, policies, sink: int = SINK) -> Opt
     )
 
 
+def _build_spec_with_d(frame_spans, length, local, groupings, d_pols, sink):
+    c = build_comp_spec(frame_spans, length, [p for p in local if p.kind != "D"], sink) if groupings else None
+    n_c = c.n_extra if c is not None else 0
+    bias = [float(x) for x in np.array(c.bias)] if c is not None else []
+    vis = [int(x) for x in np.array(c.visible_from)] if c is not None else []
+    win = [0] * n_c
+    cols = []  # (owner local index) per D column
+    groups = []
+    for li, p in d_pols:
+        fr = d_frames(frame_spans, length, p.k_f, sink)
+        if fr is None or fr.n_tokens == 0:
+            continue
+        groups.append(DGroup(p, li, n_c + len(cols), fr))
+        for t, n in enumerate(fr.counts):
+            last = fr.start + t * fr.tpf + int(np.flatnonzero(fr.eligible[t]).max()) if n else 0
+            for _ in range(n):
+                bias.append(0.0)
+                vis.append(last + 1)  # the frame is complete (as far as the prompt goes)
+                win.append(p.window)
+                cols.append(li)
+    if not groups:
+        return c
+    member = np.zeros((len(local), n_c + len(cols)), np.float32)
+    if c is not None:
+        c_rows = [i for i, p in enumerate(local) if p.kind != "D"]
+        member[c_rows, :n_c] = np.array(c.member)
+    for j, li in enumerate(cols):
+        member[li, n_c + j] = 1.0
+    avg = c.avg if c is not None else None
+    sizes = (c.sizes if c is not None else []) + [1] * len(cols)
+    return CompSpec(avg, mx.array(bias, mx.float32), mx.array(vis), mx.array(member), sizes, tuple(groups), mx.array(win))
+
+
+# ---------------------------------------------------------------------------
+# Head type D: token selection (pluggable) and the extra keys
+
+
+def _unit(x, eps=1e-12):
+    return x / mx.maximum(mx.sqrt((x * x).sum(axis=-1, keepdims=True)), eps)
+
+
+def _frames_view(x, fr: DFrames):
+    """(B, H, n_frames, tpf, D) float32 view of the frames (zero-padded past the prompt)."""
+    B, H, L, D = x.shape
+    stop = fr.start + fr.n_frames * fr.tpf
+    seg = x[..., fr.start : min(stop, L), :].astype(mx.float32)
+    if stop > L:
+        seg = mx.concatenate([seg, mx.zeros((B, H, stop - L, D), mx.float32)], axis=2)
+    return seg.reshape(B, H, fr.n_frames, fr.tpf, D)
+
+
+def d_cosine(x, fr: DFrames):
+    """(B, H, n_frames, tpf) cosine of each patch with the same patch of the
+    previous frame; frame 0 with the mean of frame 0's tokens. Keys are
+    CENTRED first: minus the head's mean over all the video's frame tokens
+    in the prompt (Qwen2's k_proj bias would push raw cosines towards 1)."""
+    f = _frames_view(x, fr)  # (B, H, F, tpf, D), zero past the prompt
+    pos = fr.start + np.arange(fr.n_frames)[:, None] * fr.tpf + np.arange(fr.tpf)[None]
+    inside_np = (pos < fr.length).astype(np.float32)
+    inside = mx.array(inside_np)[..., None]  # (F, tpf, 1)
+    mean = (f * inside).sum(axis=(2, 3), keepdims=True) / max(float(inside_np.sum()), 1.0)
+    f = (f - mean) * inside
+    u = _unit(f)
+    cos_prev = (u[:, :, 1:] * u[:, :, :-1]).sum(-1)
+    mean0 = f[:, :, 0].sum(axis=2, keepdims=True) / max(float(inside_np[0].sum()), 1.0)
+    cos0 = (u[:, :, 0] * _unit(mean0)).sum(-1)[:, :, None]
+    return mx.concatenate([cos0, cos_prev], axis=2)
+
+
+def _top_by_frame(score, fr: DFrames):
+    """Positions (B, H, n_tokens) of the counts[t] eligible patches of highest
+    score per frame (frame-major)."""
+    score = mx.where(mx.array(fr.eligible), score, -mx.inf)
+    k = max(fr.counts)
+    order = mx.argsort(-score, axis=-1)[..., :k]  # (B, H, F, k)
+    pos = order + mx.array(fr.start + np.arange(fr.n_frames)[:, None] * fr.tpf)
+    flat = [t * k + j for t, n in enumerate(fr.counts) for j in range(n)]
+    B, H = pos.shape[:2]
+    return mx.take(pos.reshape(B, H, -1), mx.array(flat), axis=2).astype(mx.int32)
+
+
+def d_novelty(keys_pre, values, fr: DFrames, sim="key"):
+    """(B, H, F, tpf) novelty 1 - cos (no gradient)."""
+    cos = d_cosine(mx.stop_gradient(keys_pre), fr)
+    if sim == "kv":
+        cos = D_KV_ALPHA * cos + (1 - D_KV_ALPHA) * d_cosine(mx.stop_gradient(values), fr)
+    return 1.0 - cos
+
+
+def select_novelty(keys_pre, values, fr: DFrames, policy, heads, layer):
+    """The default: top-k_f novelty 1 - cos(centred pre-RoPE key, same patch
+    of the previous frame)."""
+    return mx.stop_gradient(_top_by_frame(d_novelty(keys_pre, values, fr, policy.sim), fr))
+
+
+def select_reversed(keys_pre, values, fr: DFrames, policy, heads, layer):
+    """Control: the k_f LEAST novel eligible patches per frame."""
+    return mx.stop_gradient(_top_by_frame(-d_novelty(keys_pre, values, fr, policy.sim), fr))
+
+
+def select_random(keys_pre, values, fr: DFrames, policy, heads, layer):
+    """Control: counts[t] random eligible patches per frame, seeded by
+    (D_RANDOM_SEED, layer, KV head, frame)."""
+    B = keys_pre.shape[0]
+    rows = []
+    for h in heads:
+        sel = []
+        for t, n in enumerate(fr.counts):
+            el = np.flatnonzero(fr.eligible[t])
+            rng = np.random.default_rng([D_RANDOM_SEED, layer, h, t])
+            sel += sorted((fr.start + t * fr.tpf + rng.choice(el, n, replace=False)).tolist())
+        rows.append(sel)
+    return mx.array(np.broadcast_to(np.array(rows, np.int32), (B, len(heads), fr.n_tokens)).copy())
+
+
+def select_uniform(keys_pre, values, fr: DFrames, policy, heads, layer):
+    """Control: counts[t] eligible patches evenly spaced in raster order
+    (index floor((j + 1/2) n / count)), the same for every head."""
+    B = keys_pre.shape[0]
+    sel = []
+    for t, n in enumerate(fr.counts):
+        el = np.flatnonzero(fr.eligible[t])
+        sel += [fr.start + t * fr.tpf + int(el[int((j + 0.5) * len(el) / n)]) for j in range(n)]
+    return mx.array(np.broadcast_to(np.array(sel, np.int32), (B, len(heads), len(sel))).copy())
+
+
+# selection name -> fn(pre-RoPE keys (B, Hkv, L, D), values, DFrames, policy,
+# KV head ids, layer) -> token positions (B, Hkv, frames.n_tokens), frame-major.
+D_SELECTORS = {"novelty": select_novelty, "reversed": select_reversed, "random": select_random, "uniform": select_uniform}
+
+
+def extra_kv(keys, values, comp: CompSpec, keys_pre=None, heads=None, layer: int = 0):
+    """(ck, cv, pos): the extra keys/values (B, Hkv, E, D) float32, C
+    summaries then D tokens, and pos (B, Hkv, E) int32, each D token's
+    position (summaries: -2^30, never hidden), or None without D.
+    heads: the KV head ids of `keys` (default all), for seeded controls."""
+    if not comp.d_groups:
+        ck, cv = compensation_kv(keys, values, comp)
+        return ck, cv, None
+    B, Hkv, _, D = keys.shape
+    heads = list(range(Hkv)) if heads is None else list(heads)
+    ks, vs, ps = [], [], []
+    if comp.n_c:
+        ck, cv = compensation_kv(keys, values, comp)
+        ks.append(ck)
+        vs.append(cv)
+        ps.append(mx.full((B, Hkv, comp.n_c), -(2**30), mx.int32))
+    for g in comp.d_groups:
+        pos = D_SELECTORS[g.policy.select](keys_pre, values, g.frames, g.policy, heads, layer)
+        idx = mx.broadcast_to(pos[..., None], pos.shape + (D,))
+        ks.append(mx.take_along_axis(keys, idx, axis=2).astype(mx.float32))
+        vs.append(mx.take_along_axis(values, idx, axis=2).astype(mx.float32))
+        ps.append(pos)
+    return mx.concatenate(ks, axis=2), mx.concatenate(vs, axis=2), mx.concatenate(ps, axis=2)
+
+
 def comp_spec_for_ids(ids, policies, video_token_index=None, sink: int = SINK) -> Optional[CompSpec]:
     """CompSpec for a prompt: video frames if it has video tokens, else
     196-token text blocks."""
@@ -249,7 +531,7 @@ def comp_spec_for_ids(ids, policies, video_token_index=None, sink: int = SINK) -
         spans = video_frame_spans(int(vid[0]), n_frames)
     else:
         spans = text_frame_spans(L, sink)
-    return build_comp_spec(spans, L, policies, sink)
+    return build_comp_spec(spans, L, policies, sink, video=bool(len(vid)))
 
 
 # ---------------------------------------------------------------------------
@@ -268,13 +550,17 @@ def mixed_local_attention(
     comp_values: Optional[mx.array] = None,
     comp: Optional[CompSpec] = None,
     block_size: int = 512,
+    ext_pos: Optional[mx.array] = None,
 ) -> mx.array:
-    """sum_i weights[h, i] * Attn_i(q) over the local (S/C) policies.
+    """sum_i weights[h, i] * Attn_i(q) over the local (S/C/D) policies.
 
     queries (B, H, L, D); keys, values (B, Hkv, L, D), the full prompt (no
     cache). windows: W of each local policy. weights: (Hkv, P_local), need
     not sum to 1. comp_keys / comp_values: (B, Hkv, E, D) compensation tokens,
     comp: their CompSpec (bias, visibility, which policy uses which token).
+    ext_pos: (B, Hkv, E) positions of the extra tokens when D tokens are
+    among them (`extra_kv`); a D token is then also hidden from queries
+    less than its policy's W after it (already in their window).
 
     Per query block: one score matrix over sink + recent(max W) keys and the
     compensation keys, one exp against a shared (stop-gradient) row max, and
@@ -300,6 +586,10 @@ def mixed_local_attention(
         cv = comp_values.astype(mx.float32)[:, :, None]
         cbias = comp.bias
         cvis = comp.visible_from
+        dpos = None
+        if ext_pos is not None and comp.d_groups:
+            dpos = ext_pos[:, :, None, None, :]  # (B, Hkv, 1, 1, E)
+            dwin = comp.ext_win
 
     wts = weights.astype(mx.float32).reshape(1, Hkv, 1, 1, P)
     qg = queries.reshape(B, Hkv, G, L, D)
@@ -332,6 +622,8 @@ def mixed_local_attention(
         m = s.max(axis=-1, keepdims=True)  # finite: the query itself is visible
         if has_comp:
             vis = q_pos >= cvis[None]  # (Lb, E)
+            if dpos is not None:  # D: outside the window too -> (B, Hkv, 1, Lb, E)
+                vis = vis & ((q_pos - dpos) >= dwin)
             s_ext = mx.where(vis, q @ ck.swapaxes(-1, -2) + cbias, neg_inf)
             m = mx.maximum(m, s_ext.max(axis=-1, keepdims=True))
         m = mx.stop_gradient(m)
@@ -382,6 +674,7 @@ def multipolicy_attention(
     hard: bool = False,
     block_size: int = 512,
     cache: Optional[dict] = None,
+    layer_idx: int = 0,
 ) -> mx.array:
     """Self-attention of one layer where KV head h mixes the policies with
     weights[h] (shape (Hkv, P)). hard=True: weights are one-hot (eval); each
@@ -400,6 +693,8 @@ def multipolicy_attention(
     queries = queries.reshape(B, L, attn.n_heads, -1).transpose(0, 2, 1, 3)
     keys = keys.reshape(B, L, attn.n_kv_heads, -1).transpose(0, 2, 1, 3)
     values = values.reshape(B, L, attn.n_kv_heads, -1).transpose(0, 2, 1, 3)
+    has_d = comp is not None and bool(comp.d_groups)
+    keys_pre = keys if has_d and not offset else None  # D selects on pre-RoPE keys
     queries = attn.rope(queries, offset=offset)
     keys = attn.rope(keys, offset=offset)
     G = attn.n_heads // attn.n_kv_heads
@@ -411,18 +706,27 @@ def multipolicy_attention(
             out = _decode_attention(attn, queries, keys, values, weights, policies, comp, sink, cache)
         return attn.o_proj(out.transpose(0, 2, 1, 3).reshape(B, L, -1))
     if cache is not None and cache.get("bounded"):
-        _build_bounded_cache(cache, keys, values, weights, policies, comp, sink, L)
+        _build_bounded_cache(cache, keys, values, weights, policies, comp, sink, L, keys_pre, layer_idx)
     elif cache is not None:
         cache["k"], cache["v"], cache["offset"] = keys, values, L
-        if comp is not None and comp.n_extra:
+        if has_d:
+            cache["ck"], cache["cv"], cache["cpos"] = extra_kv(keys, values, comp, keys_pre, layer=layer_idx)
+        elif comp is not None and comp.n_extra:
             cache["ck"], cache["cv"] = compensation_kv(keys, values, comp)
 
     r_idx = [i for i, p in enumerate(policies) if p.kind == "R"]
     l_idx = [i for i, p in enumerate(policies) if p.kind != "R"]
     windows = [policies[i].window for i in l_idx]
 
-    def local(q, k, v, w):
-        ck = cv = None
+    def local(q, k, v, w, heads=None):
+        ck = cv = pos = None
+        if has_d:
+            if cache is not None and "ck" in cache and q.shape[1] == attn.n_heads:
+                ck, cv, pos = cache["ck"], cache["cv"], cache["cpos"]
+            else:
+                kp = keys_pre if heads is None else _take_heads(keys_pre, heads, 1)
+                ck, cv, pos = extra_kv(k, v, comp, kp, heads, layer_idx)
+            return mixed_local_attention(q, k, v, attn.scale, sink, windows, w, ck, cv, comp, block_size, pos)
         if comp is not None and comp.n_extra:
             if cache is not None and "ck" in cache and q.shape[1] == attn.n_heads:
                 ck, cv = cache["ck"], cache["cv"]
@@ -443,7 +747,8 @@ def multipolicy_attention(
             order += r_heads
         if l_heads:
             w = mx.take(mx.take(weights, mx.array(l_heads), axis=0), mx.array(l_idx), axis=1)
-            parts.append(local(_take_heads(queries, l_heads, G), _take_heads(keys, l_heads, 1), _take_heads(values, l_heads, 1), w))
+            parts.append(local(_take_heads(queries, l_heads, G), _take_heads(keys, l_heads, 1), _take_heads(values, l_heads, 1), w,
+                               l_heads))  # fmt: skip
             order += l_heads
         output = parts[0] if len(parts) == 1 else mx.concatenate(parts, axis=1)
         if order != list(range(Hkv)):
@@ -462,11 +767,13 @@ def multipolicy_attention(
     return attn.o_proj(output)
 
 
-def _build_bounded_cache(cache, keys, values, weights, policies, comp, sink, L):
+def _build_bounded_cache(cache, keys, values, weights, policies, comp, sink, L, keys_pre=None, layer_idx=0):
     """A real per-policy cache after prefill (needs one-hot weights): R heads
-    keep every token; S/C heads keep the sinks and their last W - 1 tokens
+    keep every token; S/C/D heads keep the sinks and their last W - 1 tokens
     (the next query completes the window); C heads also keep their F
-    segment summaries (key, value, ln n bias), appended once and frozen."""
+    segment summaries (key, value, ln n bias), D heads their selected exact
+    tokens (bias 0, positions kept to hide them while still in the window);
+    both appended once and frozen."""
     choice = np.array(mx.argmax(weights, axis=-1).tolist()).reshape(-1)
     local_rows = [i for i, p in enumerate(policies) if p.kind != "R"]
     groups = []
@@ -492,6 +799,15 @@ def _build_bounded_cache(cache, keys, values, weights, policies, comp, sink, L):
                     g["ck"] = mx.take(ck, idx, axis=2).astype(keys.dtype)
                     g["cv"] = mx.take(cv, idx, axis=2).astype(values.dtype)
                     g["cbias"] = mx.take(comp.bias, idx)
+            if p.kind == "D" and comp is not None and comp.d_groups:
+                sel = [e for e in range(comp.n_extra) if comp.member[local_rows.index(i), e].item() > 0]
+                if sel:
+                    ck, cv, pos = extra_kv(k, v, comp, _take_heads(keys_pre, heads, 1), heads, layer_idx)
+                    idx = mx.array(sel)
+                    g["ck"] = mx.take(ck, idx, axis=2).astype(keys.dtype)
+                    g["cv"] = mx.take(cv, idx, axis=2).astype(values.dtype)
+                    g["cbias"] = mx.take(comp.bias, idx)
+                    g["cpos"] = mx.take(pos, idx, axis=2)
         groups.append(g)
     cache["groups"], cache["offset"] = groups, L
     mx.eval([a for g in groups for a in g.values() if isinstance(a, mx.array)])
@@ -535,7 +851,15 @@ def _bounded_decode(attn, queries, keys, values, cache):
             g["k"], g["v"] = k[..., 1:, :] if p.window > 1 else k[..., :0, :], v[..., 1:, :] if p.window > 1 else v[..., :0, :]
             kk = mx.concatenate([g["sink_k"], k], axis=2)
             vv = mx.concatenate([g["sink_v"], v], axis=2)
-            if "ck" in g:
+            if "cpos" in g:  # D: selected tokens, hidden while still inside this query's window
+                n = kk.shape[2]
+                kk = mx.concatenate([kk, g["ck"]], axis=2)
+                vv = mx.concatenate([vv, g["cv"]], axis=2)
+                ok = (cache["offset"] - g["cpos"]) >= p.window  # (B, h, E)
+                ext = mx.where(ok, 0.0, -mx.inf).astype(q.dtype)
+                ext = mx.repeat(ext, G, axis=1)[:, :, None, :]  # (B, h*G, 1, E)
+                mask = mx.concatenate([mx.zeros(ext.shape[:3] + (n,), q.dtype), ext], axis=-1)
+            elif "ck" in g:
                 n = kk.shape[2]
                 kk = mx.concatenate([kk, g["ck"]], axis=2)
                 vv = mx.concatenate([vv, g["cv"]], axis=2)
@@ -567,6 +891,8 @@ def _decode_attention(attn, queries, keys, values, weights, policies, comp, sink
     if has_comp:
         s_ext = q @ cache["ck"][:, :, None].swapaxes(-1, -2) + comp.bias
         vis = comp.visible_from[None] <= q_pos
+        if "cpos" in cache:  # D tokens: outside the query's window too
+            vis = vis & ((q_pos - cache["cpos"][:, :, None, None, :]) >= comp.ext_win)
         vals = mx.concatenate([V.astype(mx.float32), cache["cv"]], axis=2)[:, :, None]
     else:
         vals = V.astype(mx.float32)[:, :, None]
@@ -610,9 +936,9 @@ def multipolicy_forward(
     h = input_embeddings if input_embeddings is not None else m.embed_tokens(ids)
     for li, layer in enumerate(m.layers):
 
-        def block(h, w, layer=layer, c=None if cache is None else cache[li]):
+        def block(h, w, layer=layer, c=None if cache is None else cache[li], li=li):
             x = layer.input_layernorm(h)
-            h = h + multipolicy_attention(layer.self_attn, x, w, policies, comp, sink, hard, cache=c)
+            h = h + multipolicy_attention(layer.self_attn, x, w, policies, comp, sink, hard, cache=c, layer_idx=li)
             return h + layer.mlp(layer.post_attention_layernorm(h))
 
         w = weights[li]

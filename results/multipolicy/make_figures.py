@@ -185,6 +185,36 @@ def main():
 
     full_c = by_id(full60.values()) if full60 else {}
     tasks = sorted({r["type"] for r in full60.values()}) if full60 else []
+    # ---------------- Headline: each 64-frame mp_* config on its largest complete nested set (150 > 100 > 60)
+    merged = merge_nested(full_rows) if full_rows else []
+    best = {}
+    for name, n, rows in merged:
+        if n > best.get(name, (0,))[0]:
+            best[name] = (n, rows)
+    for c in configs.values():
+        if c.get("name") and c["frames"] == 64 and c["name"] not in best:
+            best[c["name"]] = (len(c["rows"]), list(c["rows"].values()))
+    if best and full_rows:
+        fa = by_id(full_rows)
+        out += ["## Headline: VNBench retrieval at 64 frames, largest complete nested question set per config", "",
+                "n = 150 (base 60 + ext100 + ext150 merged by id) when complete, else 100, else 60. Paired exact McNemar on "
+                "the shared ids.", "",
+                "| config | n | acc | full acc (same ids) | vs full (b/c, p) | vs duo same B (n, b/c, p) | KV frac |",
+                "|---|---|---|---|---|---|---|"]  # fmt: skip
+        for name in sorted(best):
+            n, rows = best[name]
+            c = by_id(rows)
+            f_ = {i: fa[i] for i in c if i in fa}
+            vs_duo = ""
+            b = re.search(r"_B([0-9.]+)", name)
+            twin = f"mp_duo_retrain_B{b.group(1)}" if b else None
+            if twin and twin != name and twin in best:
+                m_, x, y, p_ = mcnemar(c, by_id(best[twin][1]))
+                vs_duo = f"{m_}, {x}/{y}, p={p_:.3g}"
+            out.append(f"| {name} | {n} | {acc(c):.3f} | {acc(f_):.3f} | " + "{1}/{2}, p={3:.3g}".format(*mcnemar(c, f_))
+                       + f" | {vs_duo} | {np.mean([r.get('kv_fraction', 1.0) for r in rows]):.3f} |")  # fmt: skip
+        out.append("")
+
     out += ["## VNBench, 60-question subset (20 per task, same ids for every row)", "",
             "| config | n | KV frac | KV MiB | acc | " + " | ".join(tasks) + " | vs full (b/c, p) | vs duo same B (b/c, p) |",
             "|---|---|---|---|---|" + "---|" * len(tasks) + "---|---|"]  # fmt: skip
@@ -326,7 +356,6 @@ def main():
             out += [f"non-R heads: margin p(C)-p(S) > 0.5: {(mm > 0.5).sum()}, < -0.5: {(mm < -0.5).sum()}, indifferent (|margin| < 0.1): {(abs(mm) < 0.1).sum()} of {len(mm)}", ""]
 
     # ---------------- VNBench, nested 100 / 150 (base 60 run + extension runs, merged by id)
-    merged = merge_nested(full_rows)
     if merged:
         fa = by_id(full_rows)
         out += ["## VNBench, nested 100 / 150 questions (64 frames; base 60-question run + extension runs)", "",

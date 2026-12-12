@@ -5,6 +5,8 @@ train duo_retrain duo --steps 100 --frames 16 --reg-weight 0.5 --lr 0.1 --text-c
 assign duo_retrain 0.25
 assign duo_retrain 0.5
 vnbench mp_duo_retrain_B0.25 duo_retrain/assign_B0.25.json
+vnbench mp_duo_retrain_B0.25_ext100 duo_retrain/assign_B0.25.json --subset 100 --exclude-subset 60
+vnbench mp_duo_retrain_B0.25_ext150 duo_retrain/assign_B0.25.json --subset 150 --exclude-subset 100
 vnbench init_meangates_B0.25 init_meangates/assign_B0.25.json
 niah mp_duo_retrain_B0.25 duo_retrain/assign_B0.25.json
 # NExT-QA is core (non-needle generalization): 100-question fixed subset, 32 frames, same R heads as the 64-frame B=0.25
@@ -14,17 +16,26 @@ nextqa 7b_full none
 vnord 7b_full_ord none
 vnord mp_duo_retrain_B0.25_ord duo_retrain/assign_B0.25.json
 vnbench mp_duo_retrain_B0.5 duo_retrain/assign_B0.5.json
-# --- (exp1_4types lines go here)
+# --- (exp1_4types lines go here). Core template (RUN = exp1_4types, POL = its policy preset):
+#   train RUN POL --steps <S> <frames args> --reg-weight 0.5 --lr 0.1 --text-context-min 1024 --text-context-max <T>
+#   assign RUN 0.25
+#   assign RUN 0.5
+#   vnbench mp_RUN_B0.25 RUN/assign_B0.25.json
+#   vnbench mp_RUN_B0.25_ext100 RUN/assign_B0.25.json --subset 100 --exclude-subset 60
+#   vnbench mp_RUN_B0.25_ext150 RUN/assign_B0.25.json --subset 150 --exclude-subset 100
+#   niah mp_RUN_B0.25 RUN/assign_B0.25.json
+#   assign RUN 0.25 --frames 32 --r-heads-from RUN/assign_B0.25.json
+#   nextqa mp_RUN_B0.25 RUN/assign_B0.25_f32.json
+#   vnord mp_RUN_B0.25_ord RUN/assign_B0.25.json
+#   vnbench mp_RUN_B0.5 RUN/assign_B0.5.json
 # --- later: duo secondary items (uncomment when exp1_4types is queued)
 # efficiency full
 # efficiency duo_B0.25 --duo-assignment duo_retrain/assign_B0.25.json
-# vnbench mp_duo_retrain_B0.25_ext100 duo_retrain/assign_B0.25.json --subset 100 --exclude-subset 60
 # assign duo_retrain 0.25 --frames 16 --r-heads-from duo_retrain/assign_B0.25.json
 # vnbench mp_duo_retrain_B0.25 duo_retrain/assign_B0.25_f16.json --frames 16
 # vnbench mp_duo_retrain_B0.25 duo_retrain/assign_B0.25_f32.json --frames 32
 # assign duo_retrain 0.15
 # vnbench mp_duo_retrain_B0.15 duo_retrain/assign_B0.15.json
-# vnbench mp_duo_retrain_B0.25_ext150 duo_retrain/assign_B0.25.json --subset 150 --exclude-subset 100
 # --- later/optional: the 3-type Exp1 (R / S256 / C256:frame), as it was queued before D
 # train exp1_3types exp1 --steps 100 --frames 16 --reg-weight 0.5 --lr 0.1 --text-context-min 1024 --text-context-max 6144
 # assign exp1_3types 0.25

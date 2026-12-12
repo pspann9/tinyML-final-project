@@ -23,6 +23,9 @@ frames and 64 eval frames:
   frame      one segment per frame
   strided16  16 segments, segment j = frames j, j+16, j+32, ... (non-temporal
              control with 4frames' token count at 64 frames)
+  quad       4 segments per frame, one per 2x2 quadrant of the patch grid
+             (7x7 of the 14x14 patches): eval-only control with the token
+             count of D(k_f=4)
 Text-only samples use 196-token blocks from the end of the sinks as "frames"
 (only complete blocks).
 
@@ -45,10 +48,13 @@ Head type D (sparse exact retrieval), D(W, k_f[, sim][, selection]):
     head's PRE-RoPE key (RoPE would make the same content at two frames
     look different), CENTRED: minus the head's mean k~ over all of the
     video's frame tokens in the prompt (Qwen2's k_proj bias pushes raw
-    cosines towards 1). Frame 0 has no predecessor: n = 1 - cos(k~[h, 0, p],
-    mean over frame 0's tokens of k~), on centred keys (its most
-    distinctive patches). sim "kv": cos = 0.5 cos_K + 0.5 cos_V (V has no
-    RoPE, centred the same way). Note: the centring mean uses every frame
+    cosines towards 1). sim "kv": cos = 0.5 cos_K + 0.5 cos_V (V has no
+    RoPE, centred the same way).
+  * frame 0 has no predecessor: it keeps k_f patches evenly spaced on the
+    14 x 14 patch grid (centres of a ceil(sqrt k)^2 cell grid: k=1 the
+    centre patch, k=4 the centres of the 4 quadrants), skipping sinks and
+    taking the next points of finer grids when too few remain
+    (`grid_patches`); the same for every head. Note: the centring mean uses every frame
     of the prompt, so frame t's selection depends (weakly, through one mean
     vector) on later frames; the selection is fixed at prefill.
   * no gradient through the selection (stop_gradient; the indices are
@@ -95,7 +101,7 @@ EVAL_FRAMES = 64
 # 64 frames x 196 + 1 newline + ~14 prompt tokens before the video + ~60
 # question tokens (median over VNBench test rows): the "~12.6k" eval length.
 EVAL_TOKENS = EVAL_FRAMES * TOKENS_PER_FRAME + 1 + 14 + 61
-GROUPINGS = ("global", "4frames", "frame", "strided16")
+GROUPINGS = ("global", "4frames", "frame", "strided16", "quad")
 D_SIMS = ("key", "kv")
 D_SELECTIONS = ("novelty", "reversed", "random", "uniform")
 D_KV_ALPHA = 0.5  # sim "kv": alpha cos_K + (1 - alpha) cos_V
@@ -135,16 +141,19 @@ class Policy:
                 f":{self.select}" if self.select != "novelty" else "")  # fmt: skip
         return f"C{self.window}:{self.grouping}"
 
-    def kv_tokens(self, n_frames: int = EVAL_FRAMES, total_tokens: int = EVAL_TOKENS, sink: int = SINK) -> int:
+    def kv_tokens(self, n_frames: int = EVAL_FRAMES, total_tokens: int = EVAL_TOKENS, sink: int = SINK,
+                  video: bool = True) -> int:  # fmt: skip
         """KV tokens this policy keeps per head for a prompt of `total_tokens`
-        with `n_frames` frames (analytic; what a real cache would hold)."""
+        with `n_frames` frames (analytic; what a real cache would hold).
+        video=False: the frames are text blocks (C summarises them, D keeps
+        nothing extra)."""
         if self.kind == "R":
             return total_tokens
         local = min(sink + self.window, total_tokens)
         if self.kind == "S":
             return local
         if self.kind == "D":
-            return local + self.k_f * max(n_frames, 0)
+            return local + (self.k_f * max(n_frames, 0) if video else 0)
         return local + n_segments(self.grouping, n_frames)
 
 
@@ -192,6 +201,53 @@ EXP2_POLICIES = (
 FLAT5_POLICIES = "R,S256,C256:global,C256:4frames,C256:frame"
 # Exp1 + head type D (sparse exact retrieval, 4 tokens per frame).
 EXP1_4TYPES_POLICIES = "R,S256,C256:frame,D256:k4"
+# Exp2 + D (not queued): type gate over R/S/C/D, S: W in {128, 256, 512},
+# C: W in {128, 256} x {global, frame}, D: W in {128, 256} x k_f in {1, 4}
+# (key similarity); 12 branches.
+EXP2_4TYPES_POLICIES = (
+    "R,S128,S256,S512,"
+    "C128:global,C128:frame,C256:global,C256:frame,"
+    "D128:k1,D128:k4,D256:k1,D256:k4"
+)
+
+
+def patch_grid(tpf: int):
+    """(rows, cols) of a frame's patches: square if possible (14 x 14), else 1 x tpf."""
+    side = int(round(math.sqrt(tpf)))
+    return (side, side) if side * side == tpf else (1, tpf)
+
+
+def quadrant_patches(tpf: int):
+    """Patch indices of the 4 quadrants (top-left, top-right, bottom-left,
+    bottom-right) of a frame's patch grid."""
+    r, c = patch_grid(tpf)
+    if r < 2 or c < 2:
+        raise ValueError(f"quad grouping needs a 2-D patch grid, got {r} x {c}")
+    idx = np.arange(tpf).reshape(r, c)
+    h, w = r // 2, c // 2
+    return [idx[:h, :w].ravel(), idx[:h, w:].ravel(), idx[h:, :w].ravel(), idx[h:, w:].ravel()]
+
+
+def grid_patches(tpf: int, k: int, eligible=None):
+    """k patch indices evenly spaced on the frame's patch grid: the centres
+    of a g x g grid of cells, g = ceil(sqrt(k)), first k in raster order.
+    Patches not `eligible` (e.g. sinks) are skipped and the next points are
+    taken from the g+1, g+2, ... grids (then any eligible patch in raster
+    order). Deterministic."""
+    r, c = patch_grid(tpf)
+    ok = np.ones(tpf, bool) if eligible is None else np.asarray(eligible, bool)
+    out, g = [], max(1, math.ceil(math.sqrt(k)))
+    while len(out) < min(k, int(ok.sum())):
+        gr, gc = min(g, r), min(g, c)
+        pts = [int((2 * i + 1) * r // (2 * gr)) * c + int((2 * j + 1) * c // (2 * gc)) for i in range(gr) for j in range(gc)]
+        for p in pts:
+            if ok[p] and p not in out and len(out) < k:
+                out.append(p)
+        if gr == r and gc == c:
+            out += [p for p in np.flatnonzero(ok) if p not in out][: k - len(out)]
+            break
+        g += 1
+    return out
 
 
 def n_segments(grouping: str, n_frames: int) -> int:
@@ -210,6 +266,8 @@ def group_frames(grouping: str, n_frames: int) -> List[List[int]]:
         return [list(range(f, min(f + 4, n_frames))) for f in range(0, n_frames, 4)]
     if grouping == "strided16":
         return [list(range(j, n_frames, 16)) for j in range(min(16, n_frames))]
+    if grouping == "quad":  # 4 sub-frame segments per frame (see quadrant_patches)
+        return [[f] for f in range(n_frames) for _ in range(4)]
     raise ValueError(f"unknown grouping {grouping!r}")
 
 
@@ -340,8 +398,10 @@ def build_comp_spec(frame_spans, length: int, policies, sink: int = SINK, video:
         return None
     rows, bias, vis, sizes, owner = [], [], [], [], []
     for g in groupings:
-        for frames in group_frames(g, len(frame_spans)):
+        for si, frames in enumerate(group_frames(g, len(frame_spans))):
             pos = np.concatenate([np.arange(*frame_spans[f]) for f in frames])
+            if g == "quad":
+                pos = pos[quadrant_patches(len(pos))[si % 4]]
             pos = pos[(pos >= sink) & (pos < length)]
             if len(pos) == 0:
                 continue
@@ -414,10 +474,10 @@ def _frames_view(x, fr: DFrames):
 
 
 def d_cosine(x, fr: DFrames):
-    """(B, H, n_frames, tpf) cosine of each patch with the same patch of the
-    previous frame; frame 0 with the mean of frame 0's tokens. Keys are
-    CENTRED first: minus the head's mean over all the video's frame tokens
-    in the prompt (Qwen2's k_proj bias would push raw cosines towards 1)."""
+    """(B, H, n_frames - 1, tpf) cosine of each patch of frames 1.. with the
+    same patch of the previous frame. Keys are CENTRED first: minus the
+    head's mean over all the video's frame tokens in the prompt (Qwen2's
+    k_proj bias would push raw cosines towards 1)."""
     f = _frames_view(x, fr)  # (B, H, F, tpf, D), zero past the prompt
     pos = fr.start + np.arange(fr.n_frames)[:, None] * fr.tpf + np.arange(fr.tpf)[None]
     inside_np = (pos < fr.length).astype(np.float32)
@@ -425,26 +485,36 @@ def d_cosine(x, fr: DFrames):
     mean = (f * inside).sum(axis=(2, 3), keepdims=True) / max(float(inside_np.sum()), 1.0)
     f = (f - mean) * inside
     u = _unit(f)
-    cos_prev = (u[:, :, 1:] * u[:, :, :-1]).sum(-1)
-    mean0 = f[:, :, 0].sum(axis=2, keepdims=True) / max(float(inside_np[0].sum()), 1.0)
-    cos0 = (u[:, :, 0] * _unit(mean0)).sum(-1)[:, :, None]
-    return mx.concatenate([cos0, cos_prev], axis=2)
+    return (u[:, :, 1:] * u[:, :, :-1]).sum(-1)
+
+
+def frame0_grid(fr: DFrames):
+    """Frame 0 (no previous frame): counts[0] patches evenly spaced on the
+    patch grid, skipping sinks (`grid_patches`). Positions, same for every head."""
+    return [fr.start + p for p in grid_patches(fr.tpf, fr.counts[0], fr.eligible[0])]
 
 
 def _top_by_frame(score, fr: DFrames):
-    """Positions (B, H, n_tokens) of the counts[t] eligible patches of highest
-    score per frame (frame-major)."""
-    score = mx.where(mx.array(fr.eligible), score, -mx.inf)
-    k = max(fr.counts)
-    order = mx.argsort(-score, axis=-1)[..., :k]  # (B, H, F, k)
-    pos = order + mx.array(fr.start + np.arange(fr.n_frames)[:, None] * fr.tpf)
-    flat = [t * k + j for t, n in enumerate(fr.counts) for j in range(n)]
-    B, H = pos.shape[:2]
-    return mx.take(pos.reshape(B, H, -1), mx.array(flat), axis=2).astype(mx.int32)
+    """Positions (B, H, n_tokens), frame-major: frame 0 from `frame0_grid`,
+    then per frame t >= 1 the counts[t] eligible patches of highest score.
+    score: (B, H, n_frames - 1, tpf) for frames 1.."""
+    B, H = score.shape[:2]
+    parts = []
+    if fr.counts[0]:
+        parts.append(mx.broadcast_to(mx.array(frame0_grid(fr), mx.int32), (B, H, fr.counts[0])))
+    if fr.n_frames > 1:
+        score = mx.where(mx.array(fr.eligible[1:]), score, -mx.inf)
+        k = max(fr.counts[1:])
+        order = mx.argsort(-score, axis=-1)[..., :k]  # (B, H, F-1, k)
+        pos = order + mx.array(fr.start + np.arange(1, fr.n_frames)[:, None] * fr.tpf)
+        flat = [t * k + j for t, n in enumerate(fr.counts[1:]) for j in range(n)]
+        if flat:
+            parts.append(mx.take(pos.reshape(B, H, -1), mx.array(flat), axis=2).astype(mx.int32))
+    return mx.concatenate(parts, axis=2) if len(parts) > 1 else parts[0]
 
 
 def d_novelty(keys_pre, values, fr: DFrames, sim="key"):
-    """(B, H, F, tpf) novelty 1 - cos (no gradient)."""
+    """(B, H, F - 1, tpf) novelty 1 - cos of frames 1.. (no gradient)."""
     cos = d_cosine(mx.stop_gradient(keys_pre), fr)
     if sim == "kv":
         cos = D_KV_ALPHA * cos + (1 - D_KV_ALPHA) * d_cosine(mx.stop_gradient(values), fr)
@@ -478,13 +548,12 @@ def select_random(keys_pre, values, fr: DFrames, policy, heads, layer):
 
 
 def select_uniform(keys_pre, values, fr: DFrames, policy, heads, layer):
-    """Control: counts[t] eligible patches evenly spaced in raster order
-    (index floor((j + 1/2) n / count)), the same for every head."""
+    """Control: in every frame the counts[t] patches evenly spaced on the
+    patch grid (`grid_patches`, as frame 0 of the default), every head the same."""
     B = keys_pre.shape[0]
     sel = []
     for t, n in enumerate(fr.counts):
-        el = np.flatnonzero(fr.eligible[t])
-        sel += [fr.start + t * fr.tpf + int(el[int((j + 0.5) * len(el) / n)]) for j in range(n)]
+        sel += [fr.start + t * fr.tpf + p for p in grid_patches(fr.tpf, n, fr.eligible[t])]
     return mx.array(np.broadcast_to(np.array(sel, np.int32), (B, len(heads), len(sel))).copy())
 
 

@@ -7,6 +7,7 @@ visibility masks: D attends to sinks + recent window + selected tokens j
 with j >= sink, i - j >= W and j's frame complete before i (a set union, so
 no key twice)."""
 
+import json
 import math
 
 import mlx.core as mx
@@ -47,21 +48,20 @@ def layout(start=5, frames=5, tail=7):
 
 
 def ref_novelty(kp, spans, L, sink, vp=None, alpha=0.5):
-    """{(t, pos): novelty} for every eligible patch; kp (L, D) one head."""
+    """{(t, pos): novelty} for every eligible patch of frames 1..; kp (L, D) one head."""
 
     def cosines(X):
         inside = [pos for a, b in spans for pos in range(a, b) if pos < L]
         Xc = X - X[inside].mean(axis=0)
         out = {}
         for t, (a, b) in enumerate(spans):
+            if t == 0:
+                continue
             for p in range(b - a):
                 pos = a + p
                 if pos >= L:
                     continue
-                if t == 0:
-                    ref = Xc[[x for x in range(a, b) if x < L]].mean(axis=0)
-                else:
-                    ref = Xc[spans[t - 1][0] + p]
+                ref = Xc[spans[t - 1][0] + p]
                 out[(t, pos)] = float(Xc[pos] @ ref / (np.linalg.norm(Xc[pos]) * np.linalg.norm(ref)))
         return out
 
@@ -70,11 +70,34 @@ def ref_novelty(kp, spans, L, sink, vp=None, alpha=0.5):
     return {key: 1.0 - (c if cv is None else alpha * c + (1 - alpha) * cv[key]) for key, c in ck.items() if key[1] >= sink}
 
 
+def ref_grid(a, b, k, sink, L):
+    """Frame 0 rule, from the definition: k patches at the cell centres of a
+    g x g grid over the side x side patches, g = ceil(sqrt k), 2, ... until
+    k non-sink in-prompt patches are found (raster order within a grid)."""
+    side = int(round(math.sqrt(b - a)))
+    assert side * side == b - a
+    ok = [sink <= a + p < L for p in range(b - a)]
+    out, g = [], math.ceil(math.sqrt(k))
+    while len(out) < min(k, sum(ok)):
+        gg = min(g, side)
+        for i in range(gg):
+            for j in range(gg):
+                p = ((2 * i + 1) * side // (2 * gg)) * side + (2 * j + 1) * side // (2 * gg)
+                if ok[p] and p not in out and len(out) < k:
+                    out.append(p)
+        if gg == side:
+            out += [p for p in range(b - a) if ok[p] and p not in out][: k - len(out)]
+            break
+        g += 1
+    return {a + p for p in out}
+
+
 def ref_select(kp, spans, L, sink, k_f, vp=None, least=False):
-    """Selected positions per frame (sets) for one head."""
+    """Selected positions per frame (sets) for one head: frame 0 the grid,
+    then the k_f most (least) novel eligible patches."""
     nov = ref_novelty(kp, spans, L, sink, vp)
-    sel = []
-    for t in range(len(spans)):
+    sel = [ref_grid(*spans[0], k_f, sink, L)]
+    for t in range(1, len(spans)):
         cand = sorted(((n, pos) for (tt, pos), n in nov.items() if tt == t), reverse=not least)
         sel.append({pos for _, pos in cand[:k_f]})
     return sel
@@ -100,10 +123,20 @@ def ref_masks(policy, L, sink, spans, selected=None):
     allowed = causal & ((j < sink) | (i - j < policy.window))
     segs = []
     if policy.kind == "C":
-        assert policy.grouping in ("frame", "global")
-        groups = [[f] for f in range(len(spans))] if policy.grouping == "frame" else [list(range(len(spans)))]
+        assert policy.grouping in ("frame", "global", "quad")
+        if policy.grouping == "quad":  # 4 quadrants of each frame's side x side patch grid
+            groups = []
+            for a, b in spans:
+                side = int(round(math.sqrt(b - a)))
+                h = side // 2
+                for rows, cols in ((range(h), range(h)), (range(h), range(h, side)), (range(h, side), range(h)),
+                                   (range(h, side), range(h, side))):  # fmt: skip
+                    groups.append([a + r * side + c for r in rows for c in cols])
+        else:
+            frames = [[f] for f in range(len(spans))] if policy.grouping == "frame" else [list(range(len(spans)))]
+            groups = [[x for f in g for x in range(*spans[f])] for g in frames]
         for g in groups:
-            pos = [x for f in g for x in range(*spans[f]) if sink <= x < L]
+            pos = [x for x in g if sink <= x < L]
             if pos:
                 segs.append((pos, max(pos) + 1))
     if policy.kind == "D" and selected:
@@ -317,9 +350,12 @@ def test_controls_random_uniform_reversed():
             assert len(set(s)) == 4 and all(spans[t][0] <= x < spans[t][1] and x >= sink for x in s)
     u = np.array(D_SELECTORS["uniform"](kp, kp, fr, parse_policy("D6:k4:uniform"), [0, 1, 2], 0))
     assert (u[0, 0] == u[0, 2]).all()
-    assert u[0, 0, 4:8].tolist() == [spans[1][0] + x for x in (2, 6, 10, 14)]
-    assert u[0, 0, :4].tolist() == [9 + x for x in (1, 4, 7, 10)]  # frame 0: 12 eligible (9..20)
+    for t in range(4):
+        assert set(u[0, 0, 4 * t : 4 * t + 4].tolist()) == ref_grid(*spans[t], 4, sink, L)
+    assert u[0, 0, 4:8].tolist() == [spans[1][0] + x for x in (5, 7, 13, 15)]  # 4x4 patches: the quadrant centres
     r = np.array(D_SELECTORS["reversed"](kp, kp, fr, parse_policy("D6:k4:reversed"), [0, 1, 2], 0))
+    n = np.array(D_SELECTORS["novelty"](kp, kp, fr, parse_policy("D6:k4"), [0, 1, 2], 0))
+    assert (r[0, :, :4] == n[0, :, :4]).all()  # frame 0: the grid either way
     for h in range(3):
         want = ref_select(np.array(kp[0, h], np.float64), spans, L, sink, 4, least=True)
         assert [set(r[0, h, t * 4 : (t + 1) * 4].tolist()) for t in range(4)] == want
@@ -530,6 +566,94 @@ def test_decode_with_cache_matches_prefill(order, mode):
                     expect += sink + p.window - 1
                     expect += {"C": 4, "D": 4 * p.k_f}.get(p.kind, 0)
         assert nbytes == expect * 2 * 8 * 4
+
+
+# ---------------------------------------------------------------------------
+# Frame-0 grid, C quad control, presets, swaps, text accounting
+
+
+def test_frame0_grid_real_geometry():
+    """196 patches (14 x 14), video at position 14, 64 sinks: frame 0's first
+    50 patches are sinks. k=1: the centre patch; k=4: quadrant centres,
+    the top-left one (45, a sink) replaced by the next grid's first point."""
+    assert MP.grid_patches(196, 1) == [105]
+    assert MP.grid_patches(196, 4) == [45, 52, 143, 150]
+    el = np.arange(196) + 14 >= 64
+    assert MP.grid_patches(196, 4, el) == [52, 143, 150, 100]
+    assert ref_grid(14, 14 + 196, 4, 64, 10**6) == {14 + p for p in (52, 143, 150, 100)}
+    fr = MP.d_frames(video_frame_spans(14, 3, 196), 14 + 3 * 196 + 5, 4, 64)
+    assert MP.frame0_grid(fr) == [14 + p for p in (52, 143, 150, 100)] and fr.counts == (4, 4, 4)
+
+
+def test_quad_grouping_costs_and_dense():
+    q4 = parse_policy("C256:quad")
+    assert q4.kv_tokens() == parse_policy("D256:k4").kv_tokens() == 64 + 256 + 4 * 64
+    assert parse_policy("C256:frame").kv_tokens() == parse_policy("D256:k1").kv_tokens()
+    L, spans = layout(5, 4, 7)
+    sink = 9
+    pols = parse_policies("R,S6,C6:quad,C6:frame,D6:k4")
+    comp = build_comp_spec(spans, L, pols, sink)
+    assert comp.n_c == 4 * 4 + 4  # 16 quadrants + 4 frames; frame 0 (5..20) top quadrants lose 5..8 to the sinks
+    assert comp.sizes[:8] == [12, 16, 16, 16, 2, 2, 4, 4]  # frame segments, then quadrants (GROUPINGS order)
+    attn = make_attn()
+    x = mx.random.normal((1, L, 48), key=mx.random.key(21))
+    for row in (["C6:quad"] * 3, ["C6:quad", "D6:k4", "C6:frame"]):
+        out, ref = module_vs_ref(attn, x, pols, assignment_weights([row], pols)[0], spans, sink, hard=True)
+        assert np.allclose(out, ref, atol=2e-5), (row, np.abs(out - ref).max())
+    w = mx.softmax(mx.random.normal((3, 5), key=mx.random.key(22)), -1)
+    out, ref = module_vs_ref(attn, x, pols, w, spans, sink)
+    assert np.allclose(out, ref, atol=2e-5)
+
+
+def test_presets():
+    e2 = parse_policies(MP.EXP2_4TYPES_POLICIES)
+    assert len(e2) == 12
+    spec = GateSpec(e2)
+    assert spec.types == ["R", "S", "C", "D"] and spec.param_types == ["S", "C", "D"]
+    assert [p.name for p in e2 if p.kind == "D"] == ["D128:k1", "D128:k4", "D256:k1", "D256:k4"]
+    assert all(p.sim == "key" and p.select == "novelty" for p in e2 if p.kind == "D")
+    from videoqa.train_gates_multipolicy import PRESETS, resolve_policies
+
+    assert [p.name for p in resolve_policies("exp1_4types")] == ["R", "S256", "C256:frame", "D256:k4"]
+    assert PRESETS["exp2_4types"] == MP.EXP2_4TYPES_POLICIES and PRESETS["exp2"] == MP.EXP2_POLICIES
+
+
+def test_swap_tool(tmp_path):
+    from videoqa.assign_multipolicy import kv_fraction, swap_d_select, swap_policies
+
+    pols = parse_policies(MP.EXP1_4TYPES_POLICIES)
+    names = [["R", "S256", "D256:k4"], ["C256:frame", "D256:k4", "S256"]]
+    src = tmp_path / "assign_B0.25.json"
+    src.write_text(json.dumps({"policies": [p.name for p in pols], "assignment": names, "types": ["R", "S", "C", "D"],
+                               "log_w_tau1": [[[0.0] * 4] * 3] * 2, "kv_fraction": kv_fraction(names, pols)}))  # fmt: skip
+    for sel in ("random", "reversed", "uniform"):
+        a = json.loads(swap_d_select(src, sel).read_text())
+        assert a["assignment"] == [[f"D256:k4:{sel}" if n == "D256:k4" else n for n in row] for row in names]
+        assert "log_w_tau1" not in a and a["kv_fraction"] == pytest.approx(kv_fraction(names, pols))
+    a = json.loads(swap_policies(src, {"D256:k4": "C256:quad"}).read_text())
+    assert a["assignment"][0][2] == "C256:quad" and "D256:k4" not in a["policies"]
+    assert a["kv_fraction"] == pytest.approx(kv_fraction(names, pols))  # matched budget
+    a = json.loads(swap_policies(src, {"C256:frame": "D256:k1"}).read_text())
+    assert a["assignment"][1][0] == "D256:k1" and a["kv_fraction"] == pytest.approx(kv_fraction(names, pols))
+    a = json.loads(swap_policies(src, {"D256:k4": "D256:k1"}).read_text())
+    assert a["kv_fraction"] < kv_fraction(names, pols)
+    with pytest.raises(ValueError):
+        swap_policies(src, {"C256:quad": "D256:k4"})
+    # the swapped files load in the evals: one-hot weights over their own policy list
+    a = json.loads((tmp_path / "assign_B0.25_swapDrandom.json").read_text())
+    w = assignment_weights(a["assignment"], parse_policies(a["policies"]))
+    assert w.shape == (2, 3, 4)
+
+
+def test_kv_accounting_text_vs_video():
+    from videoqa.inference import kv_accounting
+
+    pols = parse_policies(MP.EXP1_4TYPES_POLICIES)
+    asg = [["D256:k4", "S256"]]
+    v = kv_accounting(asg, pols, 64, MP.EVAL_TOKENS, 128)
+    t = kv_accounting(asg, pols, 40, 8000, 128, video=False)
+    assert v["kv_per_policy"]["D256:k4"] == 64 + 256 + 4 * 64
+    assert t["kv_per_policy"]["D256:k4"] == t["kv_per_policy"]["S256"] == 320
 
 
 # ---------------------------------------------------------------------------

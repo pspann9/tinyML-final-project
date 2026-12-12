@@ -51,18 +51,18 @@ def ref_novelty(kp, spans, L, sink, vp=None, alpha=0.5):
     """{(t, pos): novelty} for every eligible patch of frames 1..; kp (L, D) one head."""
 
     def cosines(X):
-        inside = [pos for a, b in spans for pos in range(a, b) if pos < L]
-        Xc = X - X[inside].mean(axis=0)
         out = {}
         for t, (a, b) in enumerate(spans):
             if t == 0:
                 continue
+            prefix = [x for a2, b2 in spans[: t + 1] for x in range(a2, b2) if x < L]  # frames 0..t
+            m = X[prefix].mean(axis=0)
             for p in range(b - a):
                 pos = a + p
                 if pos >= L:
                     continue
-                ref = Xc[spans[t - 1][0] + p]
-                out[(t, pos)] = float(Xc[pos] @ ref / (np.linalg.norm(Xc[pos]) * np.linalg.norm(ref)))
+                cur, ref = X[pos] - m, X[spans[t - 1][0] + p] - m
+                out[(t, pos)] = float(cur @ ref / (np.linalg.norm(cur) * np.linalg.norm(ref)))
         return out
 
     ck = cosines(kp)
@@ -329,6 +329,34 @@ def test_centring_changes_the_selection():
     k32 = mx.array(kp[None].astype(np.float32))
     _, _, pos = extra_kv(k32, k32, comp, k32)
     assert np.array(pos)[0, 0, 1:].tolist() == [spans[1][0] + 3, spans[2][0] + 6]
+
+
+@pytest.mark.parametrize("sim", ["key", "kv"])
+def test_selection_is_causal_per_frame(sim):
+    """Perturbing keys (and values) of frames > t leaves the selection of
+    frames <= t unchanged; it does change later frames' selections."""
+    rng = np.random.default_rng(4)
+    L, spans = layout(start=5, frames=6, tail=5)
+    sink = 9
+    pol = parse_policy("D6:k4" + (":kv" if sim == "kv" else ""))
+    comp = build_comp_spec(spans, L, [pol], sink)
+    fr = comp.d_groups[0].frames
+    kp = rng.normal(size=(1, 2, L, 8)) + 1.5
+    vv = rng.normal(size=(1, 2, L, 8))
+
+    def sel(k, v):
+        k, v = mx.array(k.astype(np.float32)), mx.array(v.astype(np.float32))
+        return np.array(D_SELECTORS["novelty"](k, v, fr, pol, [0, 1], 0))[0]
+
+    base = sel(kp, vv)
+    for t in range(len(spans) - 1):
+        k2, v2 = kp.copy(), vv.copy()
+        k2[:, :, spans[t + 1][0] :] += 5 * rng.normal(size=k2[:, :, spans[t + 1][0] :].shape)
+        v2[:, :, spans[t + 1][0] :] += 5 * rng.normal(size=v2[:, :, spans[t + 1][0] :].shape)
+        got = sel(k2, v2)
+        upto = sum(fr.counts[: t + 1])
+        assert (got[:, :upto] == base[:, :upto]).all(), t
+        assert not (got[:, upto:] == base[:, upto:]).all(), t
 
 
 def test_controls_random_uniform_reversed():

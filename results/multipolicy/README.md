@@ -248,10 +248,11 @@ in the `multipolicy.py` docstring):
   (64 + 256 + 4·64 = 576 tokens for `D256:k4` at 64 frames).
 - **Selection** (frames t ≥ 1), per KV head: the k_f patches with the highest novelty
   1 − cos(k̃[t, p], k̃[t−1, p]).
-  - k̃ is the head's pre-RoPE key, centred by its mean over all the video's frame tokens.
-    Qwen2's k_proj bias would otherwise push the cosines towards 1.
-  - The centring mean uses every frame of the prompt, so frame t's choice depends, through
-    that one vector, on later frames. Selection is fixed at prefill.
+  - k̃ is the head's pre-RoPE key. Both k̃[t] and k̃[t−1] are centred by the head's prefix
+    mean over the frame tokens of frames 0..t (a cumsum over frames). Qwen2's k_proj bias
+    would otherwise push the cosines towards 1.
+  - Selection is strictly causal: frame t's choice depends only on frames 0..t, as an
+    eviction-time cache policy's would.
   - There is no gradient through the selection.
 - **Frame 0** takes k_f patches evenly spaced on the 14×14 grid (k=1: the centre; k=4: the
   quadrant centres), skipping sinks and taking the next grid points when too few remain.

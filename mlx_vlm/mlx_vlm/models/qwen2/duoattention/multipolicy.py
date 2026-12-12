@@ -46,10 +46,12 @@ w_i / Z_i folded in before the value products. No dense L x L masks.
 Head type D (sparse exact retrieval), D(W, k_f[, sim][, selection]):
   * novelty n[h, t, p] = 1 - cos(k~[h, t, p], k~[h, t-1, p]), k~ = the KV
     head's PRE-RoPE key (RoPE would make the same content at two frames
-    look different), CENTRED: minus the head's mean k~ over all of the
-    video's frame tokens in the prompt (Qwen2's k_proj bias pushes raw
-    cosines towards 1). sim "kv": cos = 0.5 cos_K + 0.5 cos_V (V has no
-    RoPE, centred the same way).
+    look different), CENTRED: both k~[t] and k~[t-1] minus the head's
+    PREFIX mean of k~ over the frame tokens of frames 0..t (a cumsum over
+    frames; Qwen2's k_proj bias pushes raw cosines towards 1). The
+    selection of frame t is therefore strictly causal: it depends only on
+    frames 0..t, as a cache policy deciding at eviction time would. sim
+    "kv": cos = 0.5 cos_K + 0.5 cos_V (V has no RoPE, centred the same way).
   * frame 0 has no predecessor: it keeps k_f patches evenly spaced on the
     14 x 14 patch grid (centres of a ceil(sqrt k)^2 cell grid: k=1 the
     centre patch, k=4 the centres of the 4 quadrants), skipping sinks and
@@ -474,18 +476,20 @@ def _frames_view(x, fr: DFrames):
 
 
 def d_cosine(x, fr: DFrames):
-    """(B, H, n_frames - 1, tpf) cosine of each patch of frames 1.. with the
-    same patch of the previous frame. Keys are CENTRED first: minus the
-    head's mean over all the video's frame tokens in the prompt (Qwen2's
-    k_proj bias would push raw cosines towards 1)."""
+    """(B, H, n_frames - 1, tpf) cosine of each patch of frame t >= 1 with the
+    same patch of frame t - 1, both CENTRED by the head's PREFIX mean over
+    the frame tokens of frames 0..t (cumsum over frames; Qwen2's k_proj bias
+    would push raw cosines towards 1). Strictly causal: frame t's cosines
+    depend only on frames 0..t."""
     f = _frames_view(x, fr)  # (B, H, F, tpf, D), zero past the prompt
     pos = fr.start + np.arange(fr.n_frames)[:, None] * fr.tpf + np.arange(fr.tpf)[None]
     inside_np = (pos < fr.length).astype(np.float32)
-    inside = mx.array(inside_np)[..., None]  # (F, tpf, 1)
-    mean = (f * inside).sum(axis=(2, 3), keepdims=True) / max(float(inside_np.sum()), 1.0)
-    f = (f - mean) * inside
-    u = _unit(f)
-    return (u[:, :, 1:] * u[:, :, :-1]).sum(-1)
+    f = f * mx.array(inside_np)[..., None]
+    count = np.maximum(np.cumsum(inside_np.sum(1)), 1.0)  # tokens in frames 0..t
+    mean = mx.cumsum(f.sum(axis=3), axis=2) / mx.array(count, mx.float32)[:, None]  # (B, H, F, D)
+    m = mean[:, :, 1:, None, :]  # prefix mean of frames 0..t, for t >= 1
+    cur, prev = _unit(f[:, :, 1:] - m), _unit(f[:, :, :-1] - m)
+    return (cur * prev).sum(-1)
 
 
 def frame0_grid(fr: DFrames):

@@ -86,7 +86,7 @@ def merge_nested(full_rows):
             if set(ids) != nested_subset_ids(full_rows, n):
                 print(f"{name}: merged ids are not the nested {n} yet ({len(ids)} rows); skipped")
                 break
-            keys = {(r.get("run_args", {}).get("assignment_sha"), r.get("run_args", {}).get("model"), r["frames"]) for r in rows}
+            keys = {(r.get("run_args", {}).get("assignment_sha"), Path(str(r.get("run_args", {}).get("model"))).name, r["frames"]) for r in rows}
             if len(keys) != 1 or any("run_args" not in r for r in rows):
                 print(f"WARNING {name}: files mix assignments/models/frames {keys}; not merged")
                 break

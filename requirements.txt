@@ -1,0 +1,4 @@
+# Installs the bundled mlx-vlm (with the DuoAttention changes) and the test runner.
+# Apple Silicon Mac, Python 3.10 or newer. Use scripts/setup.sh to make the venv.
+-e ./mlx_vlm
+pytest

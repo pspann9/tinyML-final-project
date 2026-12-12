@@ -79,7 +79,24 @@ def config_hash(args):
     d = {k: getattr(args, k) for k in HASHED}
     d["policies"] = [p.name for p in resolve_policies(args.policies)]
     d["init"] = hashlib.sha256(Path(args.init_gates).read_bytes()).hexdigest() if args.init_gates else None
+    if getattr(args, "data", "mixed") != "mixed":  # only then: mixed runs keep their pre-existing hashes
+        d["data"] = args.data
     return hashlib.sha256(json.dumps(d, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def sample_plan(step, data="mixed", bench=False):
+    """(kind, k) of training step `step`: draw k of the video or text sampler.
+    mixed alternates video (even steps) / text (odd), k = step // 2; text- or
+    video-only runs draw k = step, i.e. the same sequence of samples as the
+    mixed run's samples of that kind, in the same order (the samplers are
+    deterministic in k), just twice as many of them per step count."""
+    if data == "mixed":
+        kind, k = ("video" if step % 2 == 0 else "text"), step // 2
+    else:
+        kind, k = data, step
+    if bench and kind == "text":
+        k = 19 + 20 * k  # the longest text sample of each length cycle
+    return kind, k
 
 
 def save_ckpt(path, params, optimizer, step, chash=""):
@@ -197,6 +214,9 @@ def health_report(trace, spec, params, tau, step, budget=0.25):
     reasons, notes = [], []
     if nonfinite:
         reasons.append(f"non-finite loss at steps {nonfinite}")
+    for kd in ("video", "text"):
+        if not any(t.get("kind") == kd for t in trace):
+            notes.append(f"no {kd} steps (single-kind run): distill_ratio_{kd} skipped")
     if not (np.isfinite(early) and np.isfinite(late)):
         notes.append("distill criterion skipped (steps 1-5 or the last 5 missing, e.g. a resumed run)")
     elif late > 1.5 * early:
@@ -338,7 +358,8 @@ def train(args):
     rows = tg.training_rows("vnbench")
     n_train, n_test = check_split_disjoint(rows)
     if args.bench:  # benchmark: the longest video prompts and the longest text samples
-        rows = sorted(rows, key=lambda r: len(tg.build_question(r)), reverse=True)[: max(1, (args.steps + 1) // 2)]
+        n_video = args.steps if args.data == "video" else (args.steps + 1) // 2
+        rows = sorted(rows, key=lambda r: len(tg.build_question(r)), reverse=True)[: max(1, n_video)]
     log(f"vnbench train: {len(rows)} questions from {n_train} haystacks, disjoint from the {n_test} test haystacks")
 
     mx.set_cache_limit(1 << 30)
@@ -376,10 +397,7 @@ def train(args):
     for step in range(start, args.steps):
         t0 = time.time()
         tau = tau_at(step, args.steps, args.tau_start, args.tau_end)
-        kind = "video" if step % 2 == 0 else "text"
-        k = step // 2
-        if args.bench and kind == "text":
-            k = 19 + 20 * k  # the 4096-token context length
+        kind, k = sample_plan(step, args.data, args.bench)
         ids, embeds, n = video(k) if kind == "video" else text(k)
         if embeds is not None:
             embeds = mx.stop_gradient(embeds)
@@ -466,6 +484,8 @@ def build_parser():
     p.add_argument("--health-step", type=int, default=20, help="write health_step<N>.json after this step (0 = off)")
     p.add_argument("--snapshot-at", type=int, nargs="*", default=[20, 50, 100, 150],
                    help="save raw gate logits + the B=0.25 hard assignment after these steps (snapshots/)")
+    p.add_argument("--data", choices=["mixed", "text", "video"], default="mixed",
+                   help="mixed: alternate video / text steps (default); text / video: every step that kind")
     p.add_argument("--frames", type=int, default=16)
     p.add_argument("--frames-choices", default=None, help="e.g. 16,32: each video sample draws its frame count (seeded); overrides --frames")
     p.add_argument("--lr", type=float, default=0.1)

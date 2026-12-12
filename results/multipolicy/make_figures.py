@@ -274,7 +274,7 @@ def main():
                 ax.plot(*zip(*pts), "-o", color=COLORS[meth], lw=2, ms=7, mec="white", mew=1.5, label=lab)
         for label, c in configs.items():
             if c["method"] in ("swap", "swap4") and c["frames"] == 64:
-                m = re.search(r"_(swap\w*?) \(", label)
+                m = re.search(r"_(swap[^ ]*) \(", label)
                 g = m.group(1) if m else label
                 a = acc(by_id(c["rows"].values()))
                 ax.plot(c["kv"], a, "D" if c["method"] == "swap" else "s", color=COLORS[c["method"]], ms=7, mec="white", mew=1.5)

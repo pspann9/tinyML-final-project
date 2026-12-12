@@ -15,6 +15,8 @@ What this repository adds to [mlx-vlm](https://github.com/Neywa-Labs/mlx-vlm) (b
 
 LLaVA-OneVision-7B, 4-bit. KV cache is the mean over prompts.
 
+![Accuracy against KV cache for text-trained and video-trained gates](results/summary_7b.png)
+
 | Setting | Retrieval heads | NIAH acc | NIAH KV (MiB) | VNBench retrieval acc | VNBench KV (MiB) |
 |---|---|---|---|---|---|
 | full attention | 100% | 0.867 | 523 | 0.880 | 700 |
@@ -22,13 +24,21 @@ LLaVA-OneVision-7B, 4-bit. KV cache is the mean over prompts.
 | text gates | 50% | 0.867 | 270 | 0.833 | 359 |
 | text gates | 25% | 0.556 | 144 | 0.700 | 188 |
 | video gates | 75% | 0.944 | 397 | 0.873 | 529 |
-| video gates | 50% | 0.844 | 270 | 0.860 | 359 |
-| video gates | 25% | 0.311 | 144 | 0.767 | 188 |
+| video gates | 50% | 0.856 | 270 | 0.860 | 359 |
+| video gates | 25% | 0.322 | 144 | 0.767 | 188 |
 
 - **NIAH**: 3 RULER tasks x 4K/8K/16K tokens x 10 needle depths (90 prompts).
 - **VNBench**: the 3 retrieval tasks, 64 frames, 150 test questions from the NExT-QA haystacks, which no gates were trained on.
 
-With half of the heads streaming, both sets of gates stay within about 0.05 of full attention on both benchmarks while halving the KV cache. At 25% retrieval heads, video gates hold up better on video and text gates better on text. The 0.5B results are in [`results/SUMMARY.md`](results/SUMMARY.md); regenerate it with `mlx_vlm/.venv/bin/python scripts/summarize_results.py`. For results by task, length and needle depth, run `textqa.evaluate` or `videoqa.evaluate` on the files in `results/` (see below).
+With half of the heads streaming, both sets of gates stay within about 0.05 of full attention on both benchmarks while halving the KV cache. At 25% retrieval heads, video gates hold up better on video and text gates better on text. The 0.5B results are in [`results/SUMMARY.md`](results/SUMMARY.md); regenerate it and the figure with `mlx_vlm/.venv/bin/python scripts/summarize_results.py --figure`. For results by task, length and needle depth, run `textqa.evaluate` or `videoqa.evaluate` on the files in `results/` (see below).
+
+## Extension: multi-policy heads
+
+Beyond DuoAttention's two head types, we also try giving each KV head one of several policies: full attention, streaming windows of different sizes, or streaming plus one summary token per segment of frames (the mean of its keys and values). The design, run queue and results are in [`results/multipolicy/README.md`](results/multipolicy/README.md). Its figures and tables are drawn from whatever results exist (CPU only):
+
+```bash
+mlx_vlm/.venv/bin/python results/multipolicy/make_figures.py   # results/multipolicy/figures/*.png, tables.md
+```
 
 ## Requirements
 

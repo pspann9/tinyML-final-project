@@ -171,6 +171,9 @@ def health_report(trace, spec, params, tau, step, budget=0.25):
         v = [by[i]["distill"] for i in range(lo, hi + 1) if i in by and (kind is None or by[i].get("kind") == kind)]
         return float(np.mean(v)) if v else float("nan")
 
+    def ratio(a, b):
+        return a / b if np.isfinite(a) and np.isfinite(b) and b > 0 else float("nan")
+
     def jac(a, b):
         a, b = {tuple(x) for x in a}, {tuple(x) for x in b}
         return len(a & b) / max(1, len(a | b))
@@ -188,27 +191,91 @@ def health_report(trace, spec, params, tau, step, budget=0.25):
     p_type = np.array(spec.probs(params, tau)[0].tolist())
     arg = p_type.argmax(-1).reshape(-1)
     counts = {t: int((arg == i).sum()) for i, t in enumerate(spec.types)}
-    reasons = []
+    reasons, notes = [], []
     if nonfinite:
         reasons.append(f"non-finite loss at steps {nonfinite}")
-    if late > 1.5 * early:
+    if not (np.isfinite(early) and np.isfinite(late)):
+        notes.append("distill criterion skipped (steps 1-5 or the last 5 missing, e.g. a resumed run)")
+    elif late > 1.5 * early:
         reasons.append(f"distill mean steps {s1[0]}-{s1[1]} {late:.4f} > 1.5x steps 1-5 {early:.4f}")
     if sat["tau1"] > 0.5:
         reasons.append(f"{sat['tau1']:.0%} of heads have max type prob > 0.99 at tau=1")
     last = f"{step - 5}->{step}"
     if last in jaccard and jaccard[last] < 0.6:
         reasons.append(f"R-set Jaccard {last} = {jaccard[last]} < 0.6")
+    # separation of the non-R type logits per head (max - min over S/C/D): ~0 = undecided
+    non_r = [i for i, t in enumerate(spec.types) if t != "R"]
+    sep = {}
+    if len(non_r) > 1:
+        z = np.array(params["type"].tolist())[..., non_r]
+        d = z.max(-1) - z.min(-1)
+        sep = {"types": [spec.types[i] for i in non_r], "mean": float(d.mean()), "max": float(d.max())}
     return {
-        "step": step, "tau": round(tau, 4), "healthy": not reasons, "reasons": reasons,
+        "step": step, "tau": round(tau, 4), "healthy": not reasons, "reasons": reasons, "notes": notes,
         "distill_mean_steps_1_5": early, f"distill_mean_steps_{s1[0]}_{s1[1]}": late,
-        "distill_ratio": late / early if early else float("nan"),
+        "distill_ratio": ratio(late, early),
         # the two windows hold different video/text mixes (steps alternate): per-kind ratios for context
-        "distill_ratio_video": mean_d(*s1, "video") / mean_d(*s0, "video"),
-        "distill_ratio_text": mean_d(*s1, "text") / mean_d(*s0, "text"),
+        "distill_ratio_video": ratio(mean_d(*s1, "video"), mean_d(*s0, "video")),
+        "distill_ratio_text": ratio(mean_d(*s1, "text"), mean_d(*s0, "text")),
+        "non_r_type_logit_separation": sep,
         "nonfinite_steps": nonfinite, "frac_heads_maxprob_gt_0.99": sat,
         "r_set_sizes": {k: len(v) for k, v in rsets.items()}, "r_set_jaccard": jaccard,
         "r_sets": {k: v for k, v in rsets.items()}, "argmax_type_counts": counts,
     }  # fmt: skip
+
+
+def grad_norms(grads):
+    """(||grad of the type logits||, ||grad of all parameter-gate logits||)."""
+    t = float(mx.sqrt(mx.sum(grads["type"] ** 2)).item())
+    p = float(np.sqrt(sum(mx.sum(g**2).item() for k, g in grads.items() if k != "type")))
+    return t, p
+
+
+def type_entropy_tau1(spec, params):
+    """Mean over KV heads of the type-gate entropy (nats) at tau = 1."""
+    pt = np.array(spec.probs(params, 1.0)[0].tolist(), np.float64)
+    return float(-(pt * np.log(np.clip(pt, 1e-30, 1))).sum(-1).mean())
+
+
+def snapshot(run_dir, spec, params, step, budget=0.25):
+    """Raw gate logits after `step` steps and the hard assignment at `budget`
+    (tie-free, tau-independent): snapshots/step<N>.safetensors + .json."""
+    d = Path(run_dir) / "snapshots"
+    d.mkdir(exist_ok=True)
+    mx.save_safetensors(str(d / f"step{step}.safetensors"), params)
+    names, kv = hard_assignment(spec, spec.log_weights(params, 1.0), budget)
+    (d / f"step{step}.json").write_text(json.dumps({
+        "step": step, "budget": budget, "kv_fraction": float(kv), "assignment": names,
+        "r_set": sorted([l, h] for l, row in enumerate(names) for h, n in enumerate(row) if n == "R"),
+    }))  # fmt: skip
+
+
+def convergence_report(run_dir, trace, last=50):
+    """R-set Jaccard and non-R type changes between consecutive snapshots;
+    gradient-norm and entropy trends over the last `last` steps."""
+    snaps = sorted((json.loads(f.read_text()) for f in (Path(run_dir) / "snapshots").glob("step*.json")),
+                   key=lambda s: s["step"])  # fmt: skip
+    pairs = []
+    for a, b in zip(snaps, snaps[1:]):
+        ra, rb = {tuple(x) for x in a["r_set"]}, {tuple(x) for x in b["r_set"]}
+        na = [(l, h) for l, row in enumerate(a["assignment"]) for h, n in enumerate(row) if n != "R"]
+        changed = sum(1 for l, h in na if a["assignment"][l][h][0] != b["assignment"][l][h][0])
+        changed_policy = sum(1 for l, h in na if a["assignment"][l][h] != b["assignment"][l][h])
+        pairs.append({"from": a["step"], "to": b["step"], "r_jaccard": len(ra & rb) / max(1, len(ra | rb)),
+                      "non_r_heads": len(na), "non_r_type_changed_frac": changed / max(1, len(na)),
+                      "non_r_policy_changed_frac": changed_policy / max(1, len(na))})  # fmt: skip
+    tail = [t for t in trace if "grad_type" in t][-last:]
+
+    def trend(key):
+        v = np.array([t[key] for t in tail], np.float64)
+        if len(v) < 4:
+            return {}
+        h = len(v) // 2
+        slope = float(np.polyfit(np.arange(len(v)), v, 1)[0])
+        return {"first_half_mean": float(v[:h].mean()), "second_half_mean": float(v[h:].mean()), "slope_per_step": slope}
+
+    return {"snapshots": [s["step"] for s in snaps], "pairs": pairs, "last_steps": len(tail),
+            "grad_type": trend("grad_type"), "grad_param": trend("grad_param"), "entropy_tau1": trend("entropy_tau1")}  # fmt: skip
 
 
 def check_split_disjoint(rows):
@@ -331,8 +398,11 @@ def train(args):
 
         summ = gate_summary(spec, params, tau)
         hs = args.health_step
-        rec = {"step": step, "kind": kind, "distill": distill.item(), "loss": loss.item(),
-               "finite": bool(np.isfinite(loss.item()) and np.isfinite(distill.item()))}  # fmt: skip
+        g_type, g_param = grad_norms(grads)
+        ent = type_entropy_tau1(spec, params)
+        rec = {"step": step, "kind": kind, "distill": distill.item(), "mem": mem.item(), "loss": loss.item(),
+               "finite": bool(np.isfinite(loss.item()) and np.isfinite(distill.item())),
+               "grad_type": g_type, "grad_param": g_param, "entropy_tau1": ent}  # fmt: skip
         if r_idx is not None and hs and step in (hs - 10, hs - 5, hs):
             rec["r_set"] = sorted([list(x) for x in r_set(spec, params, 0.25)])
         with open(trace_path, "a") as f:
@@ -346,6 +416,7 @@ def train(args):
         log(
             f"step {step}: {kind} tokens {ids.shape[1]} n {n} tau {tau:.3f} loss {loss.item():.4f} "
             f"distill {distill.item():.4f} mem {mem.item():.4f} mem2 {mem2.item():.3f} "
+            f"|grad| type {g_type:.3g} param {g_param:.3g} H_type(tau=1) {ent:.4f} "
             f"| {json.dumps(summ)} | {time.time() - t0:.1f}s peak {mx.get_peak_memory() / 2**30:.2f}GiB"
         )
         if step % 10 == 0 or step == args.steps - 1:
@@ -358,6 +429,8 @@ def train(args):
             log(f"step {step}: argmax type counts {summ['type_argmax']} (of {nl * n_kv} KV heads){extra}")
         if step + 1 in args.save_probs_at:
             save_probs(run_dir / f"probs_step{step + 1}.json", spec, params, tau)
+        if step + 1 in args.snapshot_at and r_idx is not None:
+            snapshot(run_dir, spec, params, step + 1)
         if step % 5 == 0 or step == args.steps - 1:
             p_type, p_param = spec.probs(params, tau)
             with open(hist_path, "a") as f:
@@ -371,6 +444,13 @@ def train(args):
     np.save(run_dir / "weights.npy", np.array(spec.weights(params, args.tau_end).tolist(), np.float32))
     save_probs(run_dir / "probs.json", spec, params, args.tau_end)
     log(f"done: {json.dumps(gate_summary(spec, params, args.tau_end))}")
+    if r_idx is not None:
+        if args.steps not in args.snapshot_at:
+            snapshot(run_dir, spec, params, args.steps)
+        trace = [json.loads(l) for l in trace_path.read_text().splitlines() if l.strip()]
+        conv = convergence_report(run_dir, trace)
+        (run_dir / "convergence.json").write_text(json.dumps(conv, indent=1))
+        log(f"convergence: {json.dumps(conv)}")
 
 
 def build_parser():
@@ -381,6 +461,8 @@ def build_parser():
     p.add_argument("--model", default=MODEL_ID)
     p.add_argument("--steps", type=int, default=100)
     p.add_argument("--health-step", type=int, default=20, help="write health_step<N>.json after this step (0 = off)")
+    p.add_argument("--snapshot-at", type=int, nargs="*", default=[20, 50, 100, 150],
+                   help="save raw gate logits + the B=0.25 hard assignment after these steps (snapshots/)")
     p.add_argument("--frames", type=int, default=16)
     p.add_argument("--frames-choices", default=None, help="e.g. 16,32: each video sample draws its frame count (seeded); overrides --frames")
     p.add_argument("--lr", type=float, default=0.1)

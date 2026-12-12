@@ -149,6 +149,36 @@ draw: 20 per retrieval task, the same ids as before.
   disjoint and together equal the nested subset, and every row has the same assignment
   sha, model and frames; otherwise it skips or raises.
 
+**Training logging (log only).**
+
+- Every step: distill, mem, the gate gradient norms (type logits and parameter-gate
+  logits separately) and the mean type entropy at τ = 1, in `log.txt` and
+  `health_trace.jsonl`.
+- After steps 20/50/100/150: raw gate logits plus the B=0.25 hard assignment (R set and
+  per-head policy; τ-independent) in `snapshots/step<N>.{safetensors,json}`.
+- Step-20 health check (`health_step20.json`; the runner logs `HEALTH OK` or
+  `HEALTH UNHEALTHY`). It covers:
+  - NaN/inf;
+  - the distill trend (skipped with a note on resumed runs);
+  - the fraction of heads with max type prob > 0.99;
+  - R-set Jaccard;
+  - the S/C/D logit separation.
+- At the end, `convergence.json`:
+  - R-set Jaccard and the non-R type-change fraction between consecutive snapshots;
+  - gradient-norm and entropy trends over the last 50 steps.
+
+**Schedule (decided).**
+
+- 150 steps at 16 frames for every training: duo_retrain, exp1_4types and the 3-type
+  fallback. At 32 frames a step took ~130 s.
+- 7B at 16 frames: ~62 s per video step, ~108 s per text step (5.8k tokens), peak 8.8 GiB.
+
+**Fallback.**
+
+- At Sat 02:00, if `D_READY` is absent, the runner moves the commented "FALLBACK 3-type
+  core" block to the head of the queue.
+- The runner writes `D_READY` itself the first time it sees an `exp1_4types` line.
+
 **Run safety.** Each run stores a config hash in `config.json` and in the checkpoint
 metadata. The hash covers policies, steps, frames, lr, λ, λ2, the τ schedule, seed, the
 text-length args, the model, and the init file's bytes.

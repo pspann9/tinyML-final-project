@@ -646,3 +646,57 @@ def test_runner_fallback_block(tmp_path, monkeypatch):
     (R.OUT / "D_READY").unlink()
     assert R.maybe_fallback(R.FALLBACK_AT) and R.jobs()[0].startswith("train exp1_3types")
     assert not R.maybe_fallback(R.FALLBACK_AT)
+
+
+def test_health_resumed_run_and_separation():
+    from videoqa.train_gates_multipolicy import health_report
+
+    spec = GateSpec(parse_policies("R,S256,C256:frame"))
+    params = spec.init(4, 2, mx.full((4, 2), 0.5))
+    trace = [{"step": i, "kind": "video", "distill": 1.0, "finite": True} for i in range(10, 21)]  # resumed at 10
+    r = health_report(trace, spec, params, 0.5, 20)
+    assert r["healthy"] and "distill criterion skipped" in r["notes"][0]
+    assert r["non_r_type_logit_separation"]["types"] == ["S", "C"]
+    assert r["non_r_type_logit_separation"]["max"] < 1e-6  # S and C start equal
+    duo = GateSpec(parse_policies("R,S256"))
+    assert health_report(trace, duo, duo.init(4, 2, mx.full((4, 2), 0.5)), 0.5, 20)["non_r_type_logit_separation"] == {}
+
+
+def test_snapshots_and_convergence(tmp_path):
+    from videoqa.train_gates_multipolicy import convergence_report, grad_norms, snapshot, type_entropy_tau1
+
+    spec = GateSpec(parse_policies("R,S256,C256:frame"))
+    p0 = spec.init(28, 4, mx.full((28, 4), 0.5))
+    snapshot(tmp_path, spec, p0, 20)
+    p1 = {k: v for k, v in p0.items()}
+    z = np.array(p0["type"].tolist())
+    z[..., 2] += 1.0  # every non-R head now prefers C
+    p1["type"] = mx.array(z)
+    snapshot(tmp_path, spec, p1, 50)
+    assert (tmp_path / "snapshots/step20.safetensors").exists()
+    trace = [{"step": i, "grad_type": 1.0 / (i + 1), "grad_param": 0.0, "entropy_tau1": 1.0 - i / 100} for i in range(60)]
+    c = convergence_report(tmp_path, trace)
+    assert c["snapshots"] == [20, 50] and c["last_steps"] == 50
+    pr = c["pairs"][0]
+    assert pr["r_jaccard"] == 1.0 and pr["non_r_type_changed_frac"] == 1.0
+    assert c["entropy_tau1"]["slope_per_step"] < 0
+    assert 0 < type_entropy_tau1(spec, p0) <= np.log(3) + 1e-9
+    g = {"type": mx.ones((2, 2)), "C": mx.ones((2, 1)) * 2}
+    assert np.allclose(grad_norms(g), (2.0, np.sqrt(8)))
+
+
+def test_runner_latches_d_ready(tmp_path, monkeypatch):
+    import datetime as dt
+    import importlib.util
+
+    monkeypatch.setenv("RUN_ROOT", str(tmp_path))
+    (tmp_path / "results/multipolicy").mkdir(parents=True)
+    spec_ = importlib.util.spec_from_file_location("mp_runner2", Path(__file__).parents[1] / "scripts/multipolicy_runner.py")
+    R = importlib.util.module_from_spec(spec_)
+    spec_.loader.exec_module(R)
+    text = (Path(__file__).parents[1] / "results/multipolicy/queue.txt").read_text()
+    R.QUEUE.write_text("train exp1_4types exp1_4types --steps 150\n" + text)
+    assert not R.maybe_fallback(R.FALLBACK_AT - dt.timedelta(hours=1))
+    assert R.D_READY.exists()  # latched before the deadline
+    R.QUEUE.write_text(text)  # the 4-type line has run and left the queue
+    assert not R.maybe_fallback(R.FALLBACK_AT + dt.timedelta(hours=1))

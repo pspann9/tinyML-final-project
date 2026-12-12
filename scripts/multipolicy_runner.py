@@ -68,7 +68,7 @@ FALLBACK_AT = dt.datetime.fromisoformat(os.environ.get("MP_FALLBACK_AT", "2026-1
 FALLBACK_HEADER = "# --- FALLBACK 3-type core"
 JOB_KINDS = {"train", "assign", "swap", "vnbench", "vnfull", "vnord", "niah", "nextqa", "profile", "efficiency", "analysis", "sh"}
 # For ETAs only: seconds per training step / question.
-SPS = float(os.environ.get("SPS", 60))
+SPS = float(os.environ.get("SPS", 85))  # 7B, 16 frames: ~62 s video, ~108 s text step
 SPQ = {"vnbench": float(os.environ.get("EVAL_SPQ", 75)), "vnord": float(os.environ.get("EVAL_SPQ", 75)),
        "vnfull": float(os.environ.get("EVAL_SPQ", 75)), "niah": 55.0, "nextqa": 35.0}
 COUNT = {"vnbench": 60, "vnord": 30, "vnfull": 150, "niah": 90, "nextqa": 100}
@@ -159,11 +159,15 @@ def apply_fallback(text):
 
 def maybe_fallback(now=None):
     now = now or dt.datetime.now()
-    if now < FALLBACK_AT or D_READY.exists() or not QUEUE.exists():
+    if not QUEUE.exists() or D_READY.exists():
+        return False
+    if any("exp1_4types" in l for l in jobs()):  # latch: 4-type lines were inserted, the fallback is off for good
+        D_READY.write_text(f"written by the runner at {now:%a %H:%M}: exp1_4types line seen in the queue\n")
+        say("D_READY written (exp1_4types line in the queue); fallback disabled")
+        return False
+    if now < FALLBACK_AT:
         return False
     text = QUEUE.read_text()
-    if any("exp1_4types" in l for l in jobs()):
-        return False
     new, n = apply_fallback(text)
     if not n:
         return False
@@ -243,30 +247,36 @@ def run(cmd, log, poll=None):
     say(f"  $ {' '.join(cmd)}  >> {log}")
     with open(log, "a") as f:
         proc = subprocess.Popen(["nice", "-n", "10"] + cmd, cwd=P, env=ENV, stdout=f, stderr=subprocess.STDOUT)
-        while proc.poll() is None:
-            if poll:
-                poll()
-            time.sleep(20)
+        while True:
+            try:
+                rc = proc.wait(timeout=20)
+                break
+            except subprocess.TimeoutExpired:
+                if poll:
+                    poll()
         if poll:
             poll()
-        return proc.returncode
+        return rc
 
 
 def health_poller(run_dir):
     """Reports run_dir/health_step*.json once to runner.log as HEALTH OK /
     HEALTH UNHEALTHY (no auto-abort)."""
     def poll():
-        for h in sorted(run_dir.glob("health_step*.json")):
-            mark = h.with_suffix(".reported")
-            if mark.exists():
-                continue
-            try:
-                r = json.loads(h.read_text())
-            except (json.JSONDecodeError, OSError):
-                return  # being written
-            short = {k: v for k, v in r.items() if k != "r_sets"}
-            say(f"HEALTH {'OK' if r['healthy'] else 'UNHEALTHY'} {run_dir.name} step {r['step']}: {json.dumps(short)}")
-            mark.write_text("")
+        try:
+            for h in sorted(run_dir.glob("health_step*.json")):
+                mark = h.with_suffix(".reported")
+                if mark.exists():
+                    continue
+                try:
+                    r = json.loads(h.read_text())
+                except (json.JSONDecodeError, OSError):
+                    return  # being written
+                short = {k: v for k, v in r.items() if k != "r_sets"}
+                say(f"HEALTH {'OK' if r['healthy'] else 'UNHEALTHY'} {run_dir.name} step {r['step']}: {json.dumps(short)}")
+                mark.write_text("")
+        except Exception as e:  # never let reporting kill the runner
+            say(f"ERROR health poller ({run_dir.name}): {e!r}")
 
     return poll
 

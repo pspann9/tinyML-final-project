@@ -81,13 +81,15 @@ def merge_nested(full_rows):
             rows = [r for f in files for r in f]
             ids = [r["id"] for r in rows]
             if len(ids) != len(set(ids)):
-                raise SystemExit(f"{name}: overlapping ids across {[p.name for p in parts]}")
+                print(f"WARNING {name}: overlapping ids across {[p.name for p in parts]}; not merged")
+                break
             if set(ids) != nested_subset_ids(full_rows, n):
                 print(f"{name}: merged ids are not the nested {n} yet ({len(ids)} rows); skipped")
                 break
             keys = {(r.get("run_args", {}).get("assignment_sha"), r.get("run_args", {}).get("model"), r["frames"]) for r in rows}
             if len(keys) != 1 or any("run_args" not in r for r in rows):
-                raise SystemExit(f"{name}: merged files mix assignments/models/frames: {keys}")
+                print(f"WARNING {name}: files mix assignments/models/frames {keys}; not merged")
+                break
             out.append((name, n, rows))
     return out
 
@@ -196,23 +198,33 @@ def main():
             best[c["name"]] = (len(c["rows"]), list(c["rows"].values()))
     if best and full_rows:
         fa = by_id(full_rows)
-        out += ["## Headline: VNBench retrieval at 64 frames, largest complete nested question set per config", "",
-                "n = 150 (base 60 + ext100 + ext150 merged by id) when complete, else 100, else 60. Paired exact McNemar on "
-                "the shared ids.", "",
-                "| config | n | acc | full acc (same ids) | vs full (b/c, p) | vs duo same B (n, b/c, p) | KV frac |",
-                "|---|---|---|---|---|---|---|"]  # fmt: skip
-        for name in sorted(best):
+        # headline pair = the B=0.25 runs (no swaps); compared on the largest nested set ALL of them complete
+        head = sorted(n for n in best if re.fullmatch(r"(mp_[a-z0-9_]+|init_meangates)_B0\.25", n))
+        n_common = min((best[n][0] for n in head), default=60)
+        import sys
+
+        sys.path.insert(0, str(ROOT))
+        from videoqa.subsets import nested_subset_ids
+
+        common = nested_subset_ids(full_rows, n_common) if n_common in (60, 100, 150) else None
+        out += ["## Headline: VNBench retrieval at 64 frames (B=0.25 runs on shared ids)", "",
+                f"All headline rows on the same {n_common} questions (the largest nested set complete for every B=0.25 run); "
+                "'own n' = the run's largest complete set (base 60 + ext100 + ext150 merged by id). Paired exact McNemar.", "",
+                f"| config | acc (n={n_common}) | full acc (same ids) | vs full (b/c, p) | vs duo B=0.25 (b/c, p) | own n | acc (own n) | KV frac |",
+                "|---|---|---|---|---|---|---|---|"]  # fmt: skip
+        duo_c = None
+        if "mp_duo_retrain_B0.25" in best:
+            duo_c = {i: v for i, v in by_id(best["mp_duo_retrain_B0.25"][1]).items() if common is None or i in common}
+        for name in head:
             n, rows = best[name]
-            c = by_id(rows)
+            c_all = by_id(rows)
+            c = {i: v for i, v in c_all.items() if common is None or i in common}
             f_ = {i: fa[i] for i in c if i in fa}
             vs_duo = ""
-            b = re.search(r"_B([0-9.]+)", name)
-            twin = f"mp_duo_retrain_B{b.group(1)}" if b else None
-            if twin and twin != name and twin in best:
-                m_, x, y, p_ = mcnemar(c, by_id(best[twin][1]))
-                vs_duo = f"{m_}, {x}/{y}, p={p_:.3g}"
-            out.append(f"| {name} | {n} | {acc(c):.3f} | {acc(f_):.3f} | " + "{1}/{2}, p={3:.3g}".format(*mcnemar(c, f_))
-                       + f" | {vs_duo} | {np.mean([r.get('kv_fraction', 1.0) for r in rows]):.3f} |")  # fmt: skip
+            if duo_c is not None and name != "mp_duo_retrain_B0.25":
+                vs_duo = "{1}/{2}, p={3:.3g}".format(*mcnemar(c, duo_c))
+            out.append(f"| {name} | {acc(c):.3f} | {acc(f_):.3f} | " + "{1}/{2}, p={3:.3g}".format(*mcnemar(c, f_))
+                       + f" | {vs_duo} | {n} | {acc(c_all):.3f} | {np.mean([r.get('kv_fraction', 1.0) for r in rows]):.3f} |")  # fmt: skip
         out.append("")
 
     out += ["## VNBench, 60-question subset (20 per task, same ids for every row)", "",

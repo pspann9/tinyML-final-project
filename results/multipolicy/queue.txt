@@ -34,25 +34,27 @@ vnbench mp_duo_retrain_B0.5 duo_retrain/assign_B0.5.json
 # vnbench mp_duo_retrain_B0.25 duo_retrain/assign_B0.25_f32.json --frames 32
 # assign duo_retrain 0.15
 # vnbench mp_duo_retrain_B0.15 duo_retrain/assign_B0.15.json
-# --- later/optional: the 3-type Exp1 (R / S256 / C256:frame), as it was queued before D
+# --- FALLBACK 3-type core: the runner uncomments these and moves them to the head of the queue at
+#     Sat 02:00 if results/multipolicy/D_READY does not exist (and no exp1_4types line is queued).
 # train exp1_3types exp1 --steps 100 --frames 16 --reg-weight 0.5 --lr 0.1 --text-context-min 1024 --text-context-max 6144
 # assign exp1_3types 0.25
 # assign exp1_3types 0.5
+# vnbench mp_exp1_3types_B0.25 exp1_3types/assign_B0.25.json
+# vnbench mp_exp1_3types_B0.25_ext100 exp1_3types/assign_B0.25.json --subset 100 --exclude-subset 60
+# niah mp_exp1_3types_B0.25 exp1_3types/assign_B0.25.json
+# assign exp1_3types 0.25 --frames 32 --r-heads-from exp1_3types/assign_B0.25.json
+# nextqa mp_exp1_3types_B0.25 exp1_3types/assign_B0.25_f32.json
+# vnord mp_exp1_3types_B0.25_ord exp1_3types/assign_B0.25.json
+# vnbench mp_exp1_3types_B0.5 exp1_3types/assign_B0.5.json
+# --- later/optional 3-type secondary items (never auto-inserted)
 # swap exp1_3types/assign_B0.25.json global
 # swap exp1_3types/assign_B0.25.json 4frames
 # swap exp1_3types/assign_B0.25.json strided16
-# vnbench mp_exp1_3types_B0.25 exp1_3types/assign_B0.25.json
 # vnbench mp_exp1_3types_B0.25_swapCglobal exp1_3types/assign_B0.25_swapCglobal.json
-# niah mp_exp1_3types_B0.25 exp1_3types/assign_B0.25.json
-# vnord mp_exp1_3types_B0.25_ord exp1_3types/assign_B0.25.json
 # vnord mp_exp1_3types_B0.25_swapCglobal_ord exp1_3types/assign_B0.25_swapCglobal.json
-# vnbench mp_exp1_3types_B0.5 exp1_3types/assign_B0.5.json
 # profile
 # analysis exp1_3types/assign_B0.25.json
-# assign exp1_3types 0.25 --frames 32 --r-heads-from exp1_3types/assign_B0.25.json
-# nextqa mp_exp1_3types_B0.25 exp1_3types/assign_B0.25_f32.json
 # efficiency exp1_B0.25 --assignment exp1_3types/assign_B0.25.json
-# vnbench mp_exp1_3types_B0.25_ext100 exp1_3types/assign_B0.25.json --subset 100 --exclude-subset 60
 # vnbench mp_exp1_3types_B0.25_swapC4frames exp1_3types/assign_B0.25_swapC4frames.json
 # vnbench mp_exp1_3types_B0.25_swapCstrided16 exp1_3types/assign_B0.25_swapCstrided16.json
 # assign exp1_3types 0.25 --frames 16 --r-heads-from exp1_3types/assign_B0.25.json

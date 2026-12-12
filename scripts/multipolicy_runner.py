@@ -60,6 +60,13 @@ SMOKE = os.environ.get("MP_SMOKE") == "1"
 OUT = P / "results/multipolicy"
 QUEUE = Path(os.environ.get("MP_QUEUE", OUT / "queue.txt"))
 PAUSE = OUT / "PAUSE"
+# Fallback: at/after FALLBACK_AT, if OUT/D_READY is absent and no exp1_4types
+# line is queued, the commented "FALLBACK 3-type core" block of the queue is
+# uncommented and moved to the head of the queue (once).
+D_READY = OUT / "D_READY"
+FALLBACK_AT = dt.datetime.fromisoformat(os.environ.get("MP_FALLBACK_AT", "2026-12-12T02:00"))
+FALLBACK_HEADER = "# --- FALLBACK 3-type core"
+JOB_KINDS = {"train", "assign", "swap", "vnbench", "vnfull", "vnord", "niah", "nextqa", "profile", "efficiency", "analysis", "sh"}
 # For ETAs only: seconds per training step / question.
 SPS = float(os.environ.get("SPS", 60))
 SPQ = {"vnbench": float(os.environ.get("EVAL_SPQ", 75)), "vnord": float(os.environ.get("EVAL_SPQ", 75)),
@@ -125,6 +132,46 @@ def remove_line(line, dest):
     os.replace(tmp, QUEUE)
     with open(OUT / dest, "a") as f:
         f.write(f"{line}  # {dt.datetime.now():%m-%d %H:%M}\n")
+
+
+def apply_fallback(text):
+    """Queue text with the FALLBACK block's commented job lines uncommented and
+    moved before the first active job; (new_text, n_lines). n = 0: no block."""
+    lines = text.splitlines()
+    try:
+        h = next(i for i, l in enumerate(lines) if l.startswith(FALLBACK_HEADER))
+    except StopIteration:
+        return text, 0
+    block, rest = [], lines[: h + 1]
+    i = h + 1
+    while i < len(lines) and lines[i].startswith("#") and not lines[i].startswith("# ---"):
+        body = lines[i][1:].strip()
+        if body.split(" ")[0] in JOB_KINDS:
+            block.append(body)
+        else:
+            rest.append(lines[i])
+        i += 1
+    rest[h] = rest[h].replace(FALLBACK_HEADER, "# --- (FALLBACK 3-type core: inserted at the head by the runner)")
+    rest += lines[i:]
+    first = next((j for j, l in enumerate(rest) if l.strip() and not l.strip().startswith("#")), len(rest))
+    return "\n".join(rest[:first] + block + rest[first:]) + "\n", len(block)
+
+
+def maybe_fallback(now=None):
+    now = now or dt.datetime.now()
+    if now < FALLBACK_AT or D_READY.exists() or not QUEUE.exists():
+        return False
+    text = QUEUE.read_text()
+    if any("exp1_4types" in l for l in jobs()):
+        return False
+    new, n = apply_fallback(text)
+    if not n:
+        return False
+    tmp = QUEUE.with_name(".tmp_" + QUEUE.name)
+    tmp.write_text(new)
+    os.replace(tmp, QUEUE)
+    say(f"FALLBACK 3-type: D_READY absent at {now:%a %H:%M}; inserted {n} exp1_3types lines at the head of the queue")
+    return True
 
 
 def path(p):
@@ -329,6 +376,7 @@ def main():
     try:
         plan()
         while True:
+            maybe_fallback()
             q = jobs()
             if not q:
                 say("QUEUE EMPTY")

@@ -3,6 +3,7 @@ on the CPU. Each branch is checked against an independent dense float32
 oracle; C(global) / C(frame) against the probe's razor / p=1 code."""
 
 import json
+from pathlib import Path
 import math
 
 import mlx.core as mx
@@ -618,3 +619,30 @@ def test_health_report_flags():
     sat["type"] = mx.array(np.tile([20.0, 0.0, 0.0], (4, 2, 1)))
     r = health_report(trace, spec, sat, 0.5, 20)
     assert not r["healthy"] and r["frac_heads_maxprob_gt_0.99"]["tau1"] == 1.0
+
+
+def test_runner_fallback_block(tmp_path, monkeypatch):
+    import datetime as dt
+    import importlib.util
+
+    monkeypatch.setenv("RUN_ROOT", str(tmp_path))
+    (tmp_path / "results/multipolicy").mkdir(parents=True)
+    spec_ = importlib.util.spec_from_file_location("mp_runner", Path(__file__).parents[1] / "scripts/multipolicy_runner.py")
+    R = importlib.util.module_from_spec(spec_)
+    spec_.loader.exec_module(R)
+    q = Path(__file__).parents[1] / "results/multipolicy/queue.txt"
+    text = q.read_text()
+    new, n = R.apply_fallback(text)
+    assert n == 10
+    act = [l for l in new.splitlines() if l.strip() and not l.startswith("#")]
+    old_act = [l for l in text.splitlines() if l.strip() and not l.startswith("#")]
+    assert act[0].startswith("train exp1_3types") and act[n:] == old_act
+    assert R.apply_fallback(new)[1] == 0  # once only
+    # time / marker gating
+    R.QUEUE.write_text(text)
+    assert not R.maybe_fallback(R.FALLBACK_AT - dt.timedelta(minutes=1))
+    (R.OUT / "D_READY").write_text("")
+    assert not R.maybe_fallback(R.FALLBACK_AT)
+    (R.OUT / "D_READY").unlink()
+    assert R.maybe_fallback(R.FALLBACK_AT) and R.jobs()[0].startswith("train exp1_3types")
+    assert not R.maybe_fallback(R.FALLBACK_AT)

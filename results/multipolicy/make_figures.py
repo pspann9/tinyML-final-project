@@ -201,8 +201,10 @@ def main():
     if best and full_rows:
         fa = by_id(full_rows)
         # headline pair = the B=0.25 runs (no swaps); compared on the largest nested set ALL of them complete
-        head = sorted(n for n in best if re.fullmatch(r"(mp_[a-z0-9_]+|init_meangates)_B0\.25", n))
+        # the headline pair (+ the 3-type run if any); complete base files only (>= 60 rows)
+        head = sorted(n for n in best if re.fullmatch(r"mp_(duo_retrain|exp1_4types|exp1_3types)_B0\.25", n) and best[n][0] >= 60)
         n_common = min((best[n][0] for n in head), default=60)
+        extra_rows = [n for n in ("init_meangates_B0.25",) if n in best]  # shown on its own n
         import sys
 
         sys.path.insert(0, str(ROOT))
@@ -210,17 +212,18 @@ def main():
 
         common = nested_subset_ids(full_rows, n_common) if n_common in (60, 100, 150) else None
         out += ["## Headline: VNBench retrieval at 64 frames (B=0.25 runs on shared ids)", "",
-                f"All headline rows on the same {n_common} questions (the largest nested set complete for every B=0.25 run); "
+                f"Headline B=0.25 runs (duo_retrain, exp1_4types, exp1_3types) on the same {n_common} questions (the largest nested set complete for all of them); init_meangates on its own n. "
                 "'own n' = the run's largest complete set (base 60 + ext100 + ext150 merged by id). Paired exact McNemar.", "",
                 f"| config | acc (n={n_common}) | full acc (same ids) | vs full (b/c, p) | vs duo B=0.25 (b/c, p) | own n | acc (own n) | KV frac |",
                 "|---|---|---|---|---|---|---|---|"]  # fmt: skip
         duo_c = None
         if "mp_duo_retrain_B0.25" in best:
             duo_c = {i: v for i, v in by_id(best["mp_duo_retrain_B0.25"][1]).items() if common is None or i in common}
-        for name in head:
+        for name in head + extra_rows:
             n, rows = best[name]
             c_all = by_id(rows)
-            c = {i: v for i, v in c_all.items() if common is None or i in common}
+            own = name not in head
+            c = {i: v for i, v in c_all.items() if own or common is None or i in common}
             f_ = {i: fa[i] for i in c if i in fa}
             vs_duo = ""
             if duo_c is not None and name != "mp_duo_retrain_B0.25":

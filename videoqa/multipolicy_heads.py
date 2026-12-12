@@ -27,7 +27,8 @@ from pathlib import Path
 
 import numpy as np
 
-COLORS = {"R": "#257de0", "S": "#f47230", "C": "#00b894"}  # validated categorical slots 1-3
+COLORS = {"R": "#257de0", "S": "#f47230", "C": "#00b894", "D": "#a0522d"}  # categorical slots 1-3 (+ D)
+LABELS = {"R": "R (full)", "S": "S (sink+recent)", "C": "C (+ per-frame summaries)", "D": "D (+ k_f exact tokens per frame)"}
 TEXT, TEXT2, GRID = "#191919", "#666666", "#e6e6e6"
 
 
@@ -88,7 +89,8 @@ def main():
         p_type = np.stack([lw[..., [i for i, n in enumerate(asg["policies"]) if n[0] == t]].sum(-1) for t in types], -1)
     names = asg["assignment"]
     nl, nh = len(names), len(names[0])
-    pt = {t: p_type[..., types.index(t)] if t in types else np.zeros((nl, nh)) for t in "RSC"}
+    pt = {t: p_type[..., types.index(t)] if t in types else np.zeros((nl, nh)) for t in "RSCD"}
+    kinds = [t for t in "RSCD" if t in types or t in "RSC"]
 
     rows = []
     for l in range(nl):
@@ -96,7 +98,7 @@ def main():
             vis, ned = prof.get((l, h), (float("nan"), float("nan")))
             rows.append({
                 "layer": l, "head": h, "type": names[l][h][0], "policy": names[l][h],
-                "p_R": pt["R"][l, h], "p_S": pt["S"][l, h], "p_C": pt["C"][l, h],
+                "p_R": pt["R"][l, h], "p_S": pt["S"][l, h], "p_C": pt["C"][l, h], **({"p_D": pt["D"][l, h]} if "D" in types else {}),
                 "margin_C_minus_S": pt["C"][l, h] - pt["S"][l, h],
                 "visual_out_of_window": vis, "needle": ned,
             })  # fmt: skip
@@ -106,7 +108,7 @@ def main():
         for r in rows:
             w.writerow({k: (f"{v:.5f}" if isinstance(v, float) else v) for k, v in r.items()})
 
-    by = {t: [r for r in rows if r["type"] == t] for t in "RSC"}
+    by = {t: [r for r in rows if r["type"] == t] for t in kinds}
     lines = [f"# Head specialization: {a.assignment}", "",
              f"Profile: {a.profile} ({n_q} VNBench test questions, 64 frames, full attention; "
              "mass = question-token attention, averaged over questions and the query heads of each KV head).",
@@ -114,7 +116,7 @@ def main():
              f"counts {asg.get('type_counts', asg.get('counts'))}.", "",
              "| type | heads | mean layer | visual out-of-window (mean / median) | needle (mean / median) | margin p(C)-p(S) (mean) |",
              "|---|---|---|---|---|---|"]  # fmt: skip
-    for t in "RSC":
+    for t in kinds:
         g = by[t]
         if not g:
             lines.append(f"| {t} | 0 | | | | |")
@@ -148,15 +150,15 @@ def main():
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(9, 6), sharex=True, gridspec_kw={"height_ratios": [1, 1.2]})
     x = np.arange(nl)
     bottom = np.zeros(nl)
-    for t in "RSC":
+    for t in kinds:
         cnt = np.array([sum(names[l][h][0] == t for h in range(nh)) for l in range(nl)])
-        ax1.bar(x, cnt, 0.8, bottom=bottom, color=COLORS[t], edgecolor="white", linewidth=1, label={"R": "R (full)", "S": "S (sink+recent)", "C": "C (+ per-frame summaries)"}[t])
+        ax1.bar(x, cnt, 0.8, bottom=bottom, color=COLORS[t], edgecolor="white", linewidth=1, label=LABELS[t])
         bottom += cnt
     ax1.set_ylabel("KV heads", color=TEXT2)
     ax1.set_yticks(range(nh + 1))
-    ax1.legend(frameon=False, fontsize=9, ncol=3, loc="upper left", bbox_to_anchor=(0, 1.18))
+    ax1.legend(frameon=False, fontsize=9, ncol=len(kinds), loc="upper left", bbox_to_anchor=(0, 1.18))
     style(ax1)
-    for t in "RSC":
+    for t in kinds:
         g = by[t]
         ax2.scatter([r["layer"] for r in g], [r["margin_C_minus_S"] for r in g], s=36, color=COLORS[t],
                     edgecolor="white", linewidth=1, zorder=3)
@@ -174,14 +176,14 @@ def main():
     fig, axes = plt.subplots(1, 2, figsize=(9, 3.8))
     rng = np.random.default_rng(0)
     for ax, key, label in zip(axes, ["visual_out_of_window", "needle"], ["visual mass outside sink + recent-256", "needle-frame mass"]):
-        for i, t in enumerate("RSC"):
+        for i, t in enumerate(kinds):
             v = np.array([r[key] for r in by[t]])
             if len(v) == 0:
                 continue
             ax.scatter(i + rng.uniform(-0.18, 0.18, len(v)), v, s=22, color=COLORS[t], alpha=0.8, edgecolor="white", linewidth=0.6, zorder=3)
             ax.hlines(np.nanmedian(v), i - 0.3, i + 0.3, color=TEXT, linewidth=2, zorder=4)
             ax.text(i, ax.get_ylim()[1] if False else np.nanmax(v), f"n={len(v)}", ha="center", va="bottom", fontsize=8, color=TEXT2)
-        ax.set_xticks(range(3), ["R", "S", "C"])
+        ax.set_xticks(range(len(kinds)), kinds)
         ax.set_title(label, fontsize=10, color=TEXT, loc="left")
         style(ax)
     fig.suptitle("Full-attention mass per KV head, by learned type (bar = median)", color=TEXT, x=0.01, ha="left", fontsize=12)

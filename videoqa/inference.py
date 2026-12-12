@@ -80,12 +80,13 @@ def encode(model, processor, frames, prompt):
     return ids, embeds
 
 
-def kv_accounting(assignment, policies, n_frames, tokens, head_dim, bytes_per=2):
+def kv_accounting(assignment, policies, n_frames, tokens, head_dim, bytes_per=2, video=True):
     """Analytic KV per head and in total for a per-head policy assignment:
     {policy: heads}, total KV tokens over all heads, the fraction of full KV
-    and the bytes (K and V, fp16)."""
+    and the bytes (K and V, fp16). video=False: n_frames are text blocks
+    (head type D then keeps nothing extra)."""
     by_name = {p.name: p for p in policies}
-    per = {n: by_name[n].kv_tokens(n_frames, tokens) for n in by_name}
+    per = {n: by_name[n].kv_tokens(n_frames, tokens, video=video) for n in by_name}
     heads = [n for layer in assignment for n in layer]
     total = sum(per[n] for n in heads)
     return {

@@ -31,7 +31,7 @@ FIG = MP / "figures"
 FULL_VN = R / "vnbench/videog_v1_7b_full_f64.jsonl"
 FULL_NIAH = R / "niah/7b_full.jsonl"
 COLORS = {"full": "#191919", "duo": "#f47230", "exp1": "#00b894", "exp2": "#008a17", "old": "#ee7fac", "oldtext": "#6a4ce2", "init": "#999999", "probe": "#d28e05",
-          "R": "#257de0", "S": "#f47230", "C": "#00b894", "swap": "#f2a600"}  # fmt: skip
+          "R": "#257de0", "S": "#f47230", "C": "#00b894", "swap": "#f2a600", "D": "#a0522d", "exp1d": "#a0522d"}  # fmt: skip
 TEXT2, GRID = "#666666", "#e6e6e6"
 KV_BYTES_PER_TOKEN_HEAD = 2 * 128 * 2  # K and V, head_dim 128, fp16 (7B)
 
@@ -131,8 +131,10 @@ def method_of(name):
         return "init"
     if name.startswith("mp_exp2"):
         return "exp2"
-    if name.startswith("mp_exp1") and "swapC" in name:
+    if name.startswith("mp_exp1") and ("swapC" in name or "swapD" in name or "_swap_" in name):
         return "swap"
+    if name.startswith("mp_exp1_4types"):
+        return "exp1d"
     if name.startswith("mp_exp1"):
         return "exp1"
     if name.startswith("mp_duo"):
@@ -240,7 +242,7 @@ def main():
             n, x, y, p = mcnemar(cc, full_c)
             vs_full = f"{x}/{y}, p={p:.3g}"
         vs_duo = ""
-        if c["method"] in ("exp1", "exp2", "swap", "init"):
+        if c["method"] in ("exp1", "exp1d", "exp2", "swap", "init"):
             b = re.search(r"_B([0-9.]+)", c.get("name", ""))
             twin = f"mp_duo_retrain_B{b.group(1)} (f{c['frames']})" if b else None
             if twin in configs:
@@ -263,7 +265,7 @@ def main():
     # ---------------- Fig 1: accuracy vs KV budget (64 frames)
     if plt and configs:
         fig, ax = plt.subplots(figsize=(6.5, 4.2))
-        for meth, lab in (("duo", "DuoAttention retrained (R/S)"), ("exp1", "Exp1 (R/S/C-frame)"), ("exp2", "Exp2 (R/S/C, W x granularity)"), ("old", "DuoAttention, original video gates"), ("oldtext", "DuoAttention, original text gates"), ("init", "init only: mean of old gates, no training"), ("probe", "training-free probe (pooled p=4)")):
+        for meth, lab in (("duo", "DuoAttention retrained (R/S)"), ("exp1", "Exp1 (R/S/C-frame)"), ("exp1d", "Exp1 + D (R/S/C-frame/D-k4)"), ("exp2", "Exp2 (R/S/C, W x granularity)"), ("old", "DuoAttention, original video gates"), ("oldtext", "DuoAttention, original text gates"), ("init", "init only: mean of old gates, no training"), ("probe", "training-free probe (pooled p=4)")):
             pts = sorted((c["kv"], acc(by_id(c["rows"].values()))) for c in configs.values() if c["method"] == meth and c["frames"] == 64)
             if pts:
                 ax.plot(*zip(*pts), "-o", color=COLORS[meth], lw=2, ms=7, mec="white", mew=1.5, label=lab)
@@ -289,7 +291,7 @@ def main():
     if plt:
         fig, ax = plt.subplots(figsize=(5.5, 3.8))
         drawn = False
-        for meth, lab in (("duo", "DuoAttention retrained, B=0.25"), ("exp1", "Exp1, B=0.25")):
+        for meth, lab in (("duo", "DuoAttention retrained, B=0.25"), ("exp1", "Exp1, B=0.25"), ("exp1d", "Exp1 + D, B=0.25")):
             pts = sorted((c["frames"], acc(by_id(c["rows"].values()))) for c in configs.values()
                          if c["method"] == meth and "_B0.25" in c.get("name", "") and "swap" not in c.get("name", ""))  # fmt: skip
             if pts:
@@ -308,7 +310,7 @@ def main():
         plt.close(fig)
 
     # ---------------- Fig 3: learned head types (+ margins)
-    for run in ("exp1_3types", "exp2"):
+    for run in ("exp1_3types", "exp1_4types", "exp2"):
         aj = MP / run / "assign_B0.25.json"
         if not aj.exists() or not plt:
             continue
@@ -320,17 +322,17 @@ def main():
         if "log_w_tau1" in a:  # type probabilities at tau = 1 from the logits (comparable across runs)
             lw = np.exp(np.array(a["log_w_tau1"]))
             pt = np.stack([lw[..., [i for i, n in enumerate(a["policies"]) if n[0] == t]].sum(-1) for t in types], -1)
-        code = {"R": 0, "S": 1, "C": 2}
+        code = {"R": 0, "S": 1, "C": 2, "D": 3}
         grid = np.array([[code[n[0]] for n in row] for row in names]).T  # (nh, nl)
         from matplotlib.colors import ListedColormap
 
         panels = 3 if "C" in a.get("p_param", {}) else 2
         fig, axes = plt.subplots(panels, 1, figsize=(10, 1.4 * nh / 4 * panels + 1.2), sharex=True)
         ax = axes[0]
-        ax.imshow(grid, cmap=ListedColormap([COLORS["R"], COLORS["S"], COLORS["C"]]), vmin=0, vmax=2, aspect="auto")
+        ax.imshow(grid, cmap=ListedColormap([COLORS["R"], COLORS["S"], COLORS["C"], COLORS["D"]]), vmin=0, vmax=3, aspect="auto")
         ax.set_yticks(range(nh))
         ax.set_ylabel("KV head", color=TEXT2)
-        ax.set_title(f"{run}: learned type at B=0.25 (blue R, orange S, green C; x = indifferent, |p(C)-p(S)| < 0.1); counts {a.get('type_counts')}", fontsize=10, loc="left")
+        ax.set_title(f"{run}: learned type at B=0.25 (blue R, orange S, green C, brown D; x = indifferent, |p(C)-p(S)| < 0.1); counts {a.get('type_counts')}", fontsize=10, loc="left")
         if "C" in types and "S" in types:
             mg = pt[..., types.index("C")] - pt[..., types.index("S")]
             for l in range(nl):

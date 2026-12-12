@@ -106,7 +106,7 @@ def generate_assignment(model, processor, prompt, max_new_tokens, mp):
         out.append(token)
         hidden = step(mx.array([[token]]))
     L = ids.shape[1]
-    acct = kv_accounting(mp["assignment"], pols, max(0, (L - SINK) // TOKENS_PER_FRAME), L, kv_dims(lm)[0])
+    acct = kv_accounting(mp["assignment"], pols, max(0, (L - SINK) // TOKENS_PER_FRAME), L, kv_dims(lm)[0], video=False)
     return tok.decode(out), acct, L
 
 

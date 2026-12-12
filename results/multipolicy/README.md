@@ -264,9 +264,54 @@ text-length args, the model, and the init file's bytes.
 | `exp1_3types` | `R,S256,C256:frame` | type gate only |
 | `duo_retrain` | `R,S256` | type gate (R vs S): the fair DuoAttention baseline, same data, steps, init and λ |
 | `exp2` (not queued) | `R,S128,S256,S512,C128:global,C128:4frames,C128:frame,C256:global,C256:4frames,C256:frame` | type gate + S window gate (3) + C (W × granularity) gate (6): 10 branches |
+| `exp1_4types` | `R,S256,C256:frame,D256:k4` | type gate over R/S/C/D (head type D, below) |
+| `exp2_4types` (not queued) | `R,S128,S256,S512,C128:global,C128:frame,C256:global,C256:frame,D128:k1,D128:k4,D256:k1,D256:k4` | type gate over R/S/C/D + S window (3), C (W × {global, frame}) (4) and D (W × k_f) (4) gates: 12 branches |
 
 Presets live in `multipolicy.py` (`EXP1_POLICIES`, `DUO_POLICIES`, `EXP2_POLICIES`,
 `FLAT5_POLICIES`), and `--policies` also takes an explicit list.
+
+**Head type D, `D(W, k_f)`** (redundancy-aware sparse retrieval; details and the exact rules
+in the `multipolicy.py` docstring):
+
+- **What it keeps.** S(W) plus k_f **exact** tokens per video frame per KV head. Their true
+  post-RoPE K/V are added as extra keys with no logit bias. Cost per head: 64 + W + k_f·F
+  (64 + 256 + 4·64 = 576 tokens for `D256:k4` at 64 frames).
+- **Selection** (frames t ≥ 1), per KV head: the k_f patches with the highest novelty
+  1 − cos(k̃[t, p], k̃[t−1, p]).
+  - k̃ is the head's pre-RoPE key. Both k̃[t] and k̃[t−1] are centred by the head's prefix
+    mean over the frame tokens of frames 0..t (a cumsum over frames). Qwen2's k_proj bias
+    would otherwise push the cosines towards 1.
+  - Selection is strictly causal: frame t's choice depends only on frames 0..t, as an
+    eviction-time cache policy's would.
+  - There is no gradient through the selection.
+- **Frame 0** takes k_f patches evenly spaced on the 14×14 grid (k=1: the centre; k=4: the
+  quadrant centres), skipping sinks and taking the next grid points when too few remain.
+- **Visibility.** A selected token j is visible to query i iff j ≥ 64, i − j ≥ W (it has left
+  that head's window, so no key counts twice) and j's frame is complete. That last
+  condition is implied for W ≥ 196.
+  - The masks are per head and per (query block × extra tokens), never L×L.
+  - Text is never a candidate, so on text-only prompts D ≡ S(W) (NIAH, and KV accounting
+    with `video=False`).
+- **Selection is pluggable** (`D_SELECTORS`). The eval-only controls are `D256:k4:random`
+  (seeded per layer, head and frame), `D256:k4:reversed` (the least novel) and
+  `D256:k4:uniform` (the frame-0 grid in every frame). The sim variant `D256:k4:kv` uses
+  0.5·cos_K + 0.5·cos_V.
+- **Matched-budget C controls** (eval only):
+  - `C256:quad`: 4 summaries per frame, one per 7×7 quadrant. Same tokens as `D256:k4`.
+  - `C256:frame`: same tokens as `D256:k1`.
+- **Swaps on the same heads** (`assign_multipolicy`, `swap` jobs):
+  - `--swap-d-select random|reversed|uniform`;
+  - `--swap D256:k4=C256:quad`;
+  - `--swap C256:frame=D256:k1`;
+  - `--swap D256:k4=D256:k1`.
+- **Memory** (one 7B-shaped layer, 28/4 heads, CPU, L = 3.5k at 16 frames, measured):
+
+  | | train (soft, value_and_grad) | eval (hard) |
+  |---|---|---|
+  | exp1 | 1286 MiB | 660 MiB |
+  | exp1_4types (+64 extra keys) | 1353 MiB | 624 MiB |
+- **Regression.** R/S/C are bit-identical to 8ac63c9 (`tests/rsc_golden.py`, compared with
+  `np.array_equal`).
 
 **Stretch 2 (variable W)** only needs a policy list, e.g. `--policies exp2`, or
 `R,S128,S512,C128:frame`. The kernel already handles distinct windows, and the parameter

@@ -142,3 +142,38 @@ def test_d_controls_vs_parent(tmp_path):
     assert "swapC256frame-D256k4: +0.000, 0/0, p=1" in line("swapC256frame-D256k4_swapDuniform")
     assert r.split(" | ")[4] == "4/2, p=0.688"  # vs base unchanged: q5..q8 only child, q0,q1 only base
     assert "_ord" not in t
+
+
+def test_f32_trained_run_is_its_own_method(tmp_path):
+    from videoqa.subsets import nested_subset_ids
+
+    spec_ = importlib.util.spec_from_file_location("mf3", ROOT / "results/multipolicy/make_figures.py")
+    mf = importlib.util.module_from_spec(spec_)
+    spec_.loader.exec_module(mf)
+    R, MP = tmp_path / "results", tmp_path / "results/multipolicy"
+    mf.R, mf.MP, mf.FIG = R, MP, MP / "figures"
+    mf.FULL_VN, mf.FULL_NIAH = R / "vnbench/videog_v1_7b_full_f64.jsonl", R / "niah/7b_full.jsonl"
+    full_rows = [json.loads(l) for l in FULL.read_text().splitlines()]
+    write(mf.FULL_VN, full_rows)
+    full = {r["id"]: r for r in full_rows}
+    ids60 = sorted(mf.subset_ids(full_rows))
+    ext = sorted(nested_subset_ids(full_rows, 100) - set(ids60))
+    assert mf.method_of("mp_exp1_4types_f32_B0.25") == "exp1d_f32" and mf.method_of("mp_exp1_4types_B0.25") == "exp1d"
+    vn = R / "vnbench"
+    for i, tag in enumerate(["mp_duo_retrain_B0.25", "mp_exp1_4types_B0.25", "mp_exp1_4types_f32_B0.25"]):
+        write(vn / f"{tag}_f64.jsonl", rows_for(ids60, full, 0.25, i))
+        write(vn / f"{tag}_ext100_f64.jsonl", rows_for(ext, full, 0.25, 10 + i))
+    mf.main()
+    t = (MP / "tables.md").read_text()
+    head = t.split("## Headline")[1].split("\n## ")[0]
+    assert "on the same 100 questions" in head  # n_common from the duo / exp1_4types pair only
+    assert "| mp_exp1_4types_f32_B0.25 |" in head  # extra row on its own n
+    t60 = t.split("## VNBench, 60-question subset")[1].split("\n## ")[0]
+    row = next(l for l in t60.splitlines() if l.startswith("| mp_exp1_4types_f32_B0.25 (f64) |"))
+    vs_duo, vs_16 = row.strip("|").split("|")[-2:]
+    assert "p=" in vs_duo and "p=" in vs_16
+    assert next(l for l in t60.splitlines() if l.startswith("| mp_exp1_4types_B0.25 (f64) |")).endswith("|  |")
+    nested = t.split("## VNBench, nested 100 / 150")[1].split("\n## ")[0]
+    row = next(l for l in nested.splitlines() if l.startswith("| mp_exp1_4types_f32_B0.25 | 100 |"))
+    assert row.count("p=") == 3  # vs full, vs duo, vs the 16-frame-trained twin
+    assert next(l for l in nested.splitlines() if l.startswith("| mp_exp1_4types_B0.25 | 100 |")).count("p=") == 2

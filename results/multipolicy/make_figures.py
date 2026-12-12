@@ -31,7 +31,7 @@ FIG = MP / "figures"
 FULL_VN = R / "vnbench/videog_v1_7b_full_f64.jsonl"
 FULL_NIAH = R / "niah/7b_full.jsonl"
 COLORS = {"full": "#191919", "duo": "#f47230", "exp1": "#00b894", "exp2": "#008a17", "old": "#ee7fac", "oldtext": "#6a4ce2", "init": "#999999", "probe": "#d28e05",
-          "R": "#257de0", "S": "#f47230", "C": "#00b894", "swap": "#f2a600", "swap4": "#7a5195", "D": "#a0522d", "exp1d": "#a0522d", "exp1d_text": "#0097a7", "exp1d_video": "#c2185b", "duo_text": "#8d6e63", "duo_video": "#ff8a65", "exp2d": "#5d4037"}  # fmt: skip
+          "R": "#257de0", "S": "#f47230", "C": "#00b894", "swap": "#f2a600", "swap4": "#7a5195", "D": "#a0522d", "exp1d": "#a0522d", "exp1d_text": "#0097a7", "exp1d_video": "#c2185b", "duo_text": "#8d6e63", "duo_video": "#ff8a65", "exp2d": "#5d4037", "exp1d_f32": "#008a17"}  # fmt: skip
 TEXT2, GRID = "#666666", "#e6e6e6"
 KV_BYTES_PER_TOKEN_HEAD = 2 * 128 * 2  # K and V, head_dim 128, fp16 (7B)
 
@@ -133,6 +133,8 @@ def method_of(name):
         return "exp2d"
     if name.startswith("mp_exp2"):
         return "exp2"
+    if name.startswith("mp_exp1_4types_f32"):  # same 4 types, trained on 32-frame videos
+        return "exp1d_f32"
     if name.startswith(("mp_exp1_4types_textonly", "mp_exp1_4types_videoonly")):  # teammates' single-kind runs
         return "exp1d_text" if "_textonly" in name else "exp1d_video"
     if name.startswith("mp_exp1") and ("swapC" in name or "swapD" in name or "_swap_" in name):
@@ -148,8 +150,13 @@ def method_of(name):
     return None
 
 
+def twin16(name):
+    """The 16-frame-trained 4-type run with the same eval tag, for a 32-frame-trained one."""
+    return name.replace("mp_exp1_4types_f32", "mp_exp1_4types", 1) if name.startswith("mp_exp1_4types_f32") else None
+
+
 RUN_PALETTE = ["#f47230", "#a0522d", "#008a17", "#00b894", "#0097a7", "#c2185b", "#8d6e63", "#ff8a65", "#7a5195", "#257de0"]
-TRAIN_RUNS = ["duo_retrain", "duo_textonly", "duo_videoonly", "exp1_4types", "exp1_4types_textonly",
+TRAIN_RUNS = ["duo_retrain", "duo_textonly", "duo_videoonly", "exp1_4types", "exp1_4types_f32", "exp1_4types_textonly",
               "exp1_4types_videoonly", "exp1_3types", "exp2_4types"]  # fmt: skip
 STEP_RE = re.compile(r"^step (\d+): (video|text) tokens \d+ .*?distill ([-0-9.e]+) mem ([-0-9.e]+)")
 
@@ -252,6 +259,11 @@ def training_data_table(out, ids60):
             counts = json.loads(aj.read_text()).get("type_counts") if aj.exists() else None
             rows.append((f"{fam}, {mode} ({run})", R / f"vnbench/{tag}_f64.jsonl", R / f"niah/{tag}.jsonl",
                          R / f"nextqa/{tag}_f32.jsonl", R / f"vnbench/{tag}_ord_f64.jsonl", counts))  # fmt: skip
+    tag = "mp_exp1_4types_f32_B0.25"
+    aj = MP / "exp1_4types_f32" / "assign_B0.25.json"
+    rows.append(("exp1_4types, mixed, trained at 32 frames (exp1_4types_f32)", R / f"vnbench/{tag}_f64.jsonl", R / f"niah/{tag}.jsonl",
+                 R / f"nextqa/{tag}_f32.jsonl", R / f"vnbench/{tag}_ord_f64.jsonl",
+                 json.loads(aj.read_text()).get("type_counts") if aj.exists() else None))  # fmt: skip
     rows.append(("original DuoAttention text gates s0.75", R / "vnbench/7b_textgates_s0.75_f64.jsonl",
                  R / "niah/7b_textgates_s0.75.jsonl", None, None, None))  # fmt: skip
     rows.append(("original DuoAttention video gates (r25 / s0.75)", R / "vnbench/videog_v1_7b_r25_f64.jsonl",
@@ -392,7 +404,7 @@ def main():
         # the headline pair (+ the 3-type run if any); complete base files only (>= 60 rows)
         head = sorted(n for n in best if re.fullmatch(r"mp_(duo_retrain|exp1_4types|exp1_3types)_B0\.25", n) and best[n][0] >= 60)
         n_common = min((best[n][0] for n in head), default=60)
-        extra_rows = [n for n in ("init_meangates_B0.25", "mp_exp2_4types_B0.25") if n in best]  # shown on their own n
+        extra_rows = [n for n in ("init_meangates_B0.25", "mp_exp2_4types_B0.25", "mp_exp1_4types_f32_B0.25") if n in best]  # shown on their own n
         import sys
 
         sys.path.insert(0, str(ROOT))
@@ -421,8 +433,8 @@ def main():
         out.append("")
 
     out += ["## VNBench, 60-question subset (20 per task, same ids for every row)", "",
-            "| config | n | KV frac | KV MiB | acc | " + " | ".join(tasks) + " | vs full (b/c, p) | vs duo same B (b/c, p) |",
-            "|---|---|---|---|---|" + "---|" * len(tasks) + "---|---|"]  # fmt: skip
+            "| config | n | KV frac | KV MiB | acc | " + " | ".join(tasks) + " | vs full (b/c, p) | vs duo same B (b/c, p) | vs 16f-trained 4-type (b/c, p) |",
+            "|---|---|---|---|---|" + "---|" * len(tasks) + "---|---|---|"]  # fmt: skip
     for label, c in configs.items():
         rows = c["rows"]
         cc = by_id(rows.values())
@@ -433,14 +445,19 @@ def main():
             n, x, y, p = mcnemar(cc, full_c)
             vs_full = f"{x}/{y}, p={p:.3g}"
         vs_duo = ""
-        if c["method"] in ("exp1", "exp1d", "exp1d_text", "exp1d_video", "exp2", "exp2d", "swap", "swap4", "init"):
+        if c["method"] in ("exp1", "exp1d", "exp1d_f32", "exp1d_text", "exp1d_video", "exp2", "exp2d", "swap", "swap4", "init"):
             b = re.search(r"_B([0-9.]+)", c.get("name", ""))
             twin = f"mp_duo_retrain_B{b.group(1)} (f{c['frames']})" if b else None
             if twin in configs:
                 n, x, y, p = mcnemar(cc, by_id(configs[twin]["rows"].values()))
                 vs_duo = f"{x}/{y}, p={p:.3g}"
+        vs_16 = ""
+        tw = twin16(c.get("name", "")) and f"{twin16(c['name'])} (f{c['frames']})"
+        if tw in configs:
+            n, x, y, p = mcnemar(cc, by_id(configs[tw]["rows"].values()))
+            vs_16 = f"{x}/{y}, p={p:.3g}"
         out.append(f"| {label} | {len(rows)} | {c['kv']:.3f} | {kv_mib:.0f} | {acc(cc):.3f} | "
-                   + " | ".join(f"{a:.2f}" for a in per_task) + f" | {vs_full} | {vs_duo} |")  # fmt: skip
+                   + " | ".join(f"{a:.2f}" for a in per_task) + f" | {vs_full} | {vs_duo} | {vs_16} |")  # fmt: skip
     out += ["", "b/c = questions only this config got right / only the other got right; exact McNemar p.",
             "KV MiB: measured cache for full / original gates; analytic (what a real cache would hold) for mp_* runs, whose C heads are simulated with masks.", ""]  # fmt: skip
 
@@ -456,7 +473,7 @@ def main():
     # ---------------- Fig 1: accuracy vs KV budget (64 frames)
     if plt and configs:
         fig, ax = plt.subplots(figsize=(6.5, 4.2))
-        for meth, lab in (("duo", "DuoAttention retrained (R/S)"), ("exp1", "Exp1 (R/S/C-frame)"), ("exp1d", "Exp1 + D (R/S/C-frame/D-k4)"), ("duo_text", "DuoAttention, text-only training (matched)"), ("duo_video", "DuoAttention, video-only training (matched)"), ("exp1d_text", "Exp1 + D, text-only training"), ("exp1d_video", "Exp1 + D, video-only training"), ("exp2", "Exp2 (R/S/C, W x granularity)"), ("exp2d", "Exp2 + D (12 branches)"), ("old", "DuoAttention, original video gates"), ("oldtext", "DuoAttention, original text gates"), ("init", "init only: mean of old gates, no training"), ("probe", "training-free probe (pooled p=4)")):
+        for meth, lab in (("duo", "DuoAttention retrained (R/S)"), ("exp1", "Exp1 (R/S/C-frame)"), ("exp1d", "Exp1 + D (R/S/C-frame/D-k4)"), ("exp1d_f32", "4-type, trained at 32 frames"), ("duo_text", "DuoAttention, text-only training (matched)"), ("duo_video", "DuoAttention, video-only training (matched)"), ("exp1d_text", "Exp1 + D, text-only training"), ("exp1d_video", "Exp1 + D, video-only training"), ("exp2", "Exp2 (R/S/C, W x granularity)"), ("exp2d", "Exp2 + D (12 branches)"), ("old", "DuoAttention, original video gates"), ("oldtext", "DuoAttention, original text gates"), ("init", "init only: mean of old gates, no training"), ("probe", "training-free probe (pooled p=4)")):
             pts = sorted((c["kv"], acc(by_id(c["rows"].values()))) for c in configs.values() if c["method"] == meth and c["frames"] == 64)
             if pts:
                 ax.plot(*zip(*pts), "-o", color=COLORS[meth], lw=2, ms=7, mec="white", mew=1.5, label=lab)
@@ -581,12 +598,18 @@ def main():
         out += ["## VNBench, nested 100 / 150 questions (64 frames; base 60-question run + extension runs)", "",
                 "Merged only when the files hold disjoint ids, together exactly the nested subset, all from the same "
                 "assignment file (sha), model and frame count.", "",
-                "| config | n | acc | full acc (same ids) | vs full (b/c, p) | KV frac |", "|---|---|---|---|---|---|"]  # fmt: skip
+                "| config | n | acc | full acc (same ids) | vs full (b/c, p) | vs duo same B, n (b/c, p) | vs 16f-trained 4-type, n (b/c, p) | KV frac |",
+                "|---|---|---|---|---|---|---|---|"]  # fmt: skip
+        by_nn = {(nm, n_): by_id(rs) for nm, n_, rs in merged}
         for name, n, rows in merged:
             c = by_id(rows)
             f_ = {i: fa[i] for i in c}
+            b = re.search(r"_B([0-9.]+)$", name)
+            duo = by_nn.get((f"mp_duo_retrain_B{b.group(1)}", n)) if b and not name.startswith("mp_duo") else None
+            t16 = by_nn.get((twin16(name), n))
+            vs = ["{1}/{2}, p={3:.3g}".format(*mcnemar(c, o)) if o else "" for o in (duo, t16)]
             out.append(f"| {name} | {n} | {acc(c):.3f} | {acc(f_):.3f} | " + "{1}/{2}, p={3:.3g}".format(*mcnemar(c, f_))
-                       + f" | {np.mean([r.get('kv_fraction', 1.0) for r in rows]):.3f} |")  # fmt: skip
+                       + f" | {vs[0]} | {vs[1]} | {np.mean([r.get('kv_fraction', 1.0) for r in rows]):.3f} |")  # fmt: skip
         out.append("")
 
     # ---------------- VNBench ordering subset (10 per ord task)

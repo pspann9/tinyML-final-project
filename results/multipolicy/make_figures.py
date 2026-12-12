@@ -31,7 +31,7 @@ FIG = MP / "figures"
 FULL_VN = R / "vnbench/videog_v1_7b_full_f64.jsonl"
 FULL_NIAH = R / "niah/7b_full.jsonl"
 COLORS = {"full": "#191919", "duo": "#f47230", "exp1": "#00b894", "exp2": "#008a17", "old": "#ee7fac", "oldtext": "#6a4ce2", "init": "#999999", "probe": "#d28e05",
-          "R": "#257de0", "S": "#f47230", "C": "#00b894", "swap": "#f2a600", "swap4": "#7a5195", "D": "#a0522d", "exp1d": "#a0522d", "exp1d_text": "#0097a7", "exp1d_video": "#c2185b"}  # fmt: skip
+          "R": "#257de0", "S": "#f47230", "C": "#00b894", "swap": "#f2a600", "swap4": "#7a5195", "D": "#a0522d", "exp1d": "#a0522d", "exp1d_text": "#0097a7", "exp1d_video": "#c2185b", "duo_text": "#8d6e63", "duo_video": "#ff8a65"}  # fmt: skip
 TEXT2, GRID = "#666666", "#e6e6e6"
 KV_BYTES_PER_TOKEN_HEAD = 2 * 128 * 2  # K and V, head_dim 128, fp16 (7B)
 
@@ -139,6 +139,8 @@ def method_of(name):
         return "exp1d"
     if name.startswith("mp_exp1"):
         return "exp1"
+    if name.startswith(("mp_duo_textonly", "mp_duo_videoonly")):  # teammates' matched single-kind duo
+        return "duo_text" if "_textonly" in name else "duo_video"
     if name.startswith("mp_duo"):
         return "duo"
     return None
@@ -270,7 +272,7 @@ def main():
     # ---------------- Fig 1: accuracy vs KV budget (64 frames)
     if plt and configs:
         fig, ax = plt.subplots(figsize=(6.5, 4.2))
-        for meth, lab in (("duo", "DuoAttention retrained (R/S)"), ("exp1", "Exp1 (R/S/C-frame)"), ("exp1d", "Exp1 + D (R/S/C-frame/D-k4)"), ("exp1d_text", "Exp1 + D, text-only training"), ("exp1d_video", "Exp1 + D, video-only training"), ("exp2", "Exp2 (R/S/C, W x granularity)"), ("old", "DuoAttention, original video gates"), ("oldtext", "DuoAttention, original text gates"), ("init", "init only: mean of old gates, no training"), ("probe", "training-free probe (pooled p=4)")):
+        for meth, lab in (("duo", "DuoAttention retrained (R/S)"), ("exp1", "Exp1 (R/S/C-frame)"), ("exp1d", "Exp1 + D (R/S/C-frame/D-k4)"), ("duo_text", "DuoAttention, text-only training (matched)"), ("duo_video", "DuoAttention, video-only training (matched)"), ("exp1d_text", "Exp1 + D, text-only training"), ("exp1d_video", "Exp1 + D, video-only training"), ("exp2", "Exp2 (R/S/C, W x granularity)"), ("old", "DuoAttention, original video gates"), ("oldtext", "DuoAttention, original text gates"), ("init", "init only: mean of old gates, no training"), ("probe", "training-free probe (pooled p=4)")):
             pts = sorted((c["kv"], acc(by_id(c["rows"].values()))) for c in configs.values() if c["method"] == meth and c["frames"] == 64)
             if pts:
                 ax.plot(*zip(*pts), "-o", color=COLORS[meth], lw=2, ms=7, mec="white", mew=1.5, label=lab)

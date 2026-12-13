@@ -294,3 +294,66 @@ def test_d_ablation_matched_32f(tmp_path):
     assert r4[2:7] == ["0.800 (10)", "0.600 (10)", "", "", ""] and "'C': 83" in r4[7]
     assert mc[2] == "n=10: 2/2, p=1" and mc[3] == "n=10: 0/0, p=1" and mc[4:7] == ["", "", ""]
     assert "mp_exp1_4types_B0.25" not in t  # the 16f-trained run is not part of the matched comparison
+
+
+def test_length_sweep_and_eval_vs_train_frames(tmp_path):
+    spec_ = importlib.util.spec_from_file_location("mf6", ROOT / "results/multipolicy/make_figures.py")
+    mf = importlib.util.module_from_spec(spec_)
+    spec_.loader.exec_module(mf)
+    R, MP = tmp_path / "results", tmp_path / "results/multipolicy"
+    mf.R, mf.MP, mf.FIG = R, MP, MP / "figures"
+    mf.FULL_VN, mf.FULL_NIAH = R / "vnbench/videog_v1_7b_full_f64.jsonl", R / "niah/7b_full.jsonl"
+    full_rows = [json.loads(l) for l in FULL.read_text().splitlines()]
+    write(mf.FULL_VN, full_rows)
+    full = {r["id"]: r for r in full_rows}
+    ids60 = sorted(mf.subset_ids(full_rows))
+    # the naming pair: trained at 32 / evaluated at 64, and trained at 16 / evaluated at 32
+    assert mf.vn_name_frames("mp_exp1_4types_f32_B0.25_f64.jsonl") == ("mp_exp1_4types_f32_B0.25", 64)
+    assert mf.vn_name_frames("mp_exp1_4types_B0.25_f32.jsonl") == ("mp_exp1_4types_B0.25", 32)
+    assert mf.method_of("mp_exp1_4types_B0.25") == "exp1d" and mf.method_of("mp_exp1_4types_f32_B0.25") == "exp1d_f32"
+    for run, fr in (("exp1_4types", 16), ("exp1_4types_f32", 32), ("duo_retrain", 16)):
+        (MP / run).mkdir(parents=True)
+        (MP / run / "train_info.json").write_text(json.dumps({"policies": run.split("_f32")[0].replace("_retrain", ""), "frames": fr}))
+    assert mf.run_of("mp_exp1_4types_B0.25") == "exp1_4types" and mf.run_of("mp_exp1_4types_f32_B0.25") == "exp1_4types_f32"
+    vn = R / "vnbench"
+    for F, k in ((16, 0.5), (32, 0.6)):  # full 7B references at 16 / 32 frames (fewer tokens, same bytes/token)
+        write(vn / f"7b_full_f{F}.jsonl", [{**full[i], "frames": F, "tokens": F * 196 + 76, "kv_bytes": 57344 * (F * 196 + 76 + 100),
+                                           "pred": full[i]["gt"] if j < k * 60 else "Z"} for j, i in enumerate(ids60)])  # fmt: skip
+    right = lambda n: [{**full[i], "pred": full[i]["gt"] if j < n else "Z", "kv_fraction": 0.25,
+                        "run_args": {"assignment_sha": "x", "model": "m"}} for j, i in enumerate(ids60)]  # fmt: skip
+    write(vn / "mp_duo_retrain_B0.25_f16.jsonl", right(20))
+    write(vn / "mp_exp1_4types_B0.25_f16.jsonl", right(25))
+    write(vn / "mp_exp1_4types_B0.25_f32.jsonl", right(40))  # 16f-trained, 32f eval
+    write(vn / "mp_exp1_4types_f32_B0.25_f64.jsonl", right(59))  # 32f-trained, 64f eval: not in the sweep
+    write(vn / "mp_exp1_4types_B0.25_f64.jsonl", right(45))
+    mf.main()
+    t = (MP / "tables.md").read_text()
+    sw = t.split("## Length sweep (VNBench 60, B=0.25)")[1].split("\n## ")[0]
+    row = lambda F: [c.strip() for c in next(l for l in sw.splitlines() if l.startswith(f"| {F} |")).strip("|").split("|")]
+    assert row(16)[1:4] == ["0.500 (60)", "0.333 (60)", "0.417 (60)"]
+    assert row(16)[4] == "0/10, p=0.00195" and row(16)[5] == "0/5, p=0.0625" and row(16)[6] == "5/0, p=0.0625"
+    assert row(32)[1:4] == ["0.600 (60)", "", "0.667 (60)"] and row(32)[4] == "" and row(32)[5] == "4/0, p=0.125"
+    assert row(64)[3] == "0.750 (60)"  # exp1_4types at 64, never the 32f-trained run's 0.983
+    t60 = t.split("## VNBench, 60-question subset")[1].split("\n## ")[0]
+    assert "| mp_exp1_4types_B0.25 (f32) |" in t60 and "| mp_exp1_4types_f32_B0.25 (f64) |" in t60
+    assert "mp_exp1_4types_f32_B0.25 (f32)" not in t and "mp_exp1_4types (f" not in t
+    head = t.split("## Headline")[1].split("\n## ")[0]
+    assert "0.983" in next(l for l in head.splitlines() if l.startswith("| mp_exp1_4types_f32_B0.25 |"))
+    assert next(l for l in head.splitlines() if l.startswith("| mp_exp1_4types_B0.25 |")).count("0.750") >= 1
+    # a 0.5B file at a 16-frame reference path is refused like the 64-frame one
+    write(vn / "7b_full_f16.jsonl", [{"id": "a", "tokens": 1000, "kv_bytes": 12288 * 1010}])
+    import pytest
+
+    with pytest.raises(SystemExit):
+        mf.main()
+
+
+def test_no_sweep_without_other_frame_counts(tmp_path):
+    spec_ = importlib.util.spec_from_file_location("mf7", ROOT / "results/multipolicy/make_figures.py")
+    mf = importlib.util.module_from_spec(spec_)
+    spec_.loader.exec_module(mf)
+    mf.R, mf.MP = tmp_path / "results", tmp_path / "results/multipolicy"
+    mf.FULL_VN = mf.R / "vnbench/videog_v1_7b_full_f64.jsonl"
+    out = []
+    mf.length_sweep(out, set(), {})
+    assert out == []

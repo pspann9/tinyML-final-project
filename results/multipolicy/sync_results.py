@@ -15,13 +15,16 @@ import argparse
 import json
 import re
 import sys
+import time
 from pathlib import Path
 
 REPO_RESULTS = Path(__file__).resolve().parents[1]
 RESULT_DIRS = ("vnbench", "niah", "nextqa")
 SKIP_PREFIXES = ("check_", "t1check", "t3check", "smoke_")
 RUN_FILES = ("probs.json", "probs_step50.json", "convergence.json", "health_trace.jsonl", "gates_history.jsonl")
-ABS = re.compile(r"^(/Users/|/home/|/private/|/tmp/|[A-Za-z]:\\)")
+ABS = re.compile(r"^(/Users/|/home/|/private/|/tmp/|/var/|/Volumes/|~/|[A-Za-z]:\\)")
+LEAK = re.compile(r"/Users/|/home/|/private/|/tmp/|/var/folders/|/Volumes/")
+RECENT_S = 120  # files written this recently are taken to be still in progress
 
 
 def clean_path(s):
@@ -46,7 +49,7 @@ def clean(o):
 
 
 def check(text, name):
-    if re.search(r"/Users/|/home/|/private/", text):
+    if LEAK.search(text):
         sys.exit(f"absolute path left in {name}")
 
 
@@ -99,8 +102,12 @@ def main():
     ap.add_argument("run_tree")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
-    counts = {"new": 0, "changed": 0, "same": 0}
+    counts = {"new": 0, "changed": 0, "same": 0, "in progress": 0}
     for src, dst, fn in plan(a.run_tree):
+        if time.time() - src.stat().st_mtime < RECENT_S:
+            counts["in progress"] += 1
+            print(f"skipped  {src.name} (written in the last {RECENT_S} s, still in progress?)")
+            continue
         text = fn(src, dst)
         state = "new" if not dst.exists() else ("same" if dst.read_text() == text else "changed")
         counts[state] += 1

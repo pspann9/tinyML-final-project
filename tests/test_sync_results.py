@@ -32,6 +32,7 @@ def test_sync_copies_and_strips(tmp_path, monkeypatch):
     (run / "checkpoint.safetensors").write_text("x")
     repo = tmp_path / "repo" / "results"
     monkeypatch.setattr(sync, "REPO_RESULTS", repo)
+    monkeypatch.setattr(sync, "RECENT_S", -1)
     monkeypatch.setattr("sys.argv", ["sync", str(tmp_path / "run")])
     sync.main()
     assert json.loads((repo / "vnbench/mp_exp1_B0.25_f64.jsonl").read_text())["run_args"]["model"] == "models/m"
@@ -40,3 +41,23 @@ def test_sync_copies_and_strips(tmp_path, monkeypatch):
     assert json.loads((repo / "multipolicy/exp1/train_info.json").read_text()) == {"frames": 32}
     assert not (repo / "multipolicy/exp1/checkpoint.safetensors").exists()
     assert not (repo / "multipolicy/exp1/config.json").exists()
+
+
+def test_recent_files_are_skipped_and_leaks_refused(tmp_path, monkeypatch):
+    import os
+    import pytest
+    rt = tmp_path / "run" / "results"
+    (rt / "vnbench").mkdir(parents=True)
+    (rt / "multipolicy").mkdir()
+    old = rt / "vnbench/a_f64.jsonl"
+    old.write_text('{"id": 1}\n')
+    os.utime(old, (0, 0))
+    (rt / "vnbench/b_f64.jsonl").write_text('{"id": 2}\n')
+    repo = tmp_path / "repo" / "results"
+    monkeypatch.setattr(sync, "REPO_RESULTS", repo)
+    monkeypatch.setattr("sys.argv", ["sync", str(tmp_path / "run")])
+    sync.main()
+    assert (repo / "vnbench/a_f64.jsonl").exists()
+    assert not (repo / "vnbench/b_f64.jsonl").exists()
+    with pytest.raises(SystemExit):
+        sync.check('{"note": "see /Volumes/x/y"}', "f")

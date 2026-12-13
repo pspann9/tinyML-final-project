@@ -1,7 +1,7 @@
 """Run a few real video gate-training steps on the longest training prompts and
 report peak memory and seconds per step, without keeping anything.
 
-  mlx_vlm/.venv/bin/python scripts/probe_train_memory.py vnbench 32 4 [model]
+  mlx_vlm/.venv/bin/python scripts/jobs/probe_train_memory.py vnbench 32 4 [model]
 
 Prints one line starting with RESULT; peak is MLX's peak memory in use (the
 1 GiB freed-buffer cache cap matches videoqa/train_gates.py).
@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import mlx.core as mx  # noqa: E402
 

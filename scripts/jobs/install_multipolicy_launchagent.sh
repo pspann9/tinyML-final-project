@@ -1,11 +1,11 @@
 #!/bin/bash
 # Install (and start) the LaunchAgent that runs the multi-policy queue from
 # the frozen run worktree. Usage:
-#   RUN_ROOT=../tinyML-final-project-run bash scripts/install_multipolicy_launchagent.sh [--no-load]
+#   RUN_ROOT=../tinyML-final-project-run bash scripts/jobs/install_multipolicy_launchagent.sh [--no-load]
 # Uninstall: launchctl bootout gui/$(id -u)/com.tinyml.multipolicy-queue; rm ~/Library/LaunchAgents/com.tinyml.multipolicy-queue.plist
 : "${RUN_ROOT:?set RUN_ROOT to the frozen run worktree}"
 RUN_ROOT=$(cd "$RUN_ROOT" && pwd)
-[ -f "$RUN_ROOT/scripts/multipolicy_launchd.sh" ] || { echo "no scripts/multipolicy_launchd.sh in $RUN_ROOT"; exit 1; }
+[ -f "$RUN_ROOT/scripts/jobs/multipolicy_launchd.sh" ] || { echo "no scripts/jobs/multipolicy_launchd.sh in $RUN_ROOT"; exit 1; }
 LABEL=com.tinyml.multipolicy-queue
 PLIST=$HOME/Library/LaunchAgents/$LABEL.plist
 LOG=$RUN_ROOT/results/multipolicy/runner.log
@@ -17,7 +17,7 @@ cat > "$PLIST" <<PL
 <dict>
   <key>Label</key><string>$LABEL</string>
   <key>ProgramArguments</key>
-  <array><string>/bin/bash</string><string>$RUN_ROOT/scripts/multipolicy_launchd.sh</string></array>
+  <array><string>/bin/bash</string><string>$RUN_ROOT/scripts/jobs/multipolicy_launchd.sh</string></array>
   <key>EnvironmentVariables</key>
   <dict>
     <key>RUN_ROOT</key><string>$RUN_ROOT</string>

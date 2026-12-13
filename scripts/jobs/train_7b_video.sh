@@ -46,7 +46,7 @@ probe() {  # frames -> 0 if training at that many frames fits the limits
     local tries=$(grep -c "probe start: $f frames" $LOGS/train.log 2>/dev/null); tries=${tries:-0}
     if [ "$tries" -ge 3 ]; then say "2: $f-frame probe failed 3 times (see $log)"; return 1; fi
     say "2: probe start: $f frames, 4 steps on the longest prompts"
-    $PY -u scripts/probe_train_memory.py vnbench $f 4 $MODEL >> $log 2>&1
+    $PY -u scripts/jobs/probe_train_memory.py vnbench $f 4 $MODEL >> $log 2>&1
     grep -q "^RESULT" $log || { say "2: $f-frame probe crashed (see $log); launchd retries in 5 min"; exit 1; }
   fi
   local result=$(grep "^RESULT" $log | tail -1)

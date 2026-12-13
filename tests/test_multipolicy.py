@@ -627,7 +627,7 @@ def test_runner_fallback_block(tmp_path, monkeypatch):
 
     monkeypatch.setenv("RUN_ROOT", str(tmp_path))
     (tmp_path / "results/multipolicy").mkdir(parents=True)
-    spec_ = importlib.util.spec_from_file_location("mp_runner", Path(__file__).parents[1] / "scripts/multipolicy_runner.py")
+    spec_ = importlib.util.spec_from_file_location("mp_runner", Path(__file__).parents[1] / "scripts/jobs/multipolicy_runner.py")
     R = importlib.util.module_from_spec(spec_)
     spec_.loader.exec_module(R)
     q = Path(__file__).parents[1] / "results/multipolicy/queue.txt"
@@ -691,7 +691,7 @@ def test_runner_latches_d_ready(tmp_path, monkeypatch):
 
     monkeypatch.setenv("RUN_ROOT", str(tmp_path))
     (tmp_path / "results/multipolicy").mkdir(parents=True)
-    spec_ = importlib.util.spec_from_file_location("mp_runner2", Path(__file__).parents[1] / "scripts/multipolicy_runner.py")
+    spec_ = importlib.util.spec_from_file_location("mp_runner2", Path(__file__).parents[1] / "scripts/jobs/multipolicy_runner.py")
     R = importlib.util.module_from_spec(spec_)
     spec_.loader.exec_module(R)
     text = (Path(__file__).parents[1] / "results/multipolicy/queue.txt").read_text()

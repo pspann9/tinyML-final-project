@@ -1,4 +1,4 @@
-# Multi-policy queue (read top to bottom by scripts/multipolicy_runner.py; edit freely,
+# Multi-policy queue (read top to bottom by scripts/jobs/multipolicy_runner.py; edit freely,
 # also while it runs: the runner re-reads this file before every job).
 # duo = R / S256. Exp1 (now 4 types R/S/C/D) lines get inserted once D is merged.
 train duo_retrain duo --steps 150 --frames 16 --reg-weight 0.5 --lr 0.1 --text-context-min 1024 --text-context-max 6144

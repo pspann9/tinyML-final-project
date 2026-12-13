@@ -5,9 +5,9 @@
 # under SMOKE_ROOT, then make_figures on the result files. The copy (and all
 # its results) is deleted at the end unless KEEP=1. Nothing is written to
 # this checkout.
-SRC=$(cd "$(dirname "$0")/.." && pwd)
+SRC=$(cd "$(dirname "$0")/../.." && pwd)
 SMOKE_ROOT=${SMOKE_ROOT:?set SMOKE_ROOT to an empty scratch dir}
-PY=${PY:-$(cd "$(dirname "$0")/.." && pwd)/mlx_vlm/.venv/bin/python}
+PY=${PY:-$(cd "$(dirname "$0")/../.." && pwd)/mlx_vlm/.venv/bin/python}
 rm -rf $SMOKE_ROOT; mkdir -p $SMOKE_ROOT
 git -C $SRC archive HEAD | tar -x -C $SMOKE_ROOT || exit 1
 mkdir -p $SMOKE_ROOT/data
@@ -22,7 +22,7 @@ PYTHONPATH=$SMOKE_ROOT/mlx_vlm HF_HUB_OFFLINE=1 $PY -m videoqa.assign_multipolic
 sed -E 's/--steps 100/--steps 3/; /^train exp1_3types/s/--steps 3 --frames 16/--steps 22 --frames-choices 16,32/' $SRC/results/multipolicy/queue.txt | sed -E 's/^# (vnfull)/\1/' > $O/queue.txt
 cd $SMOKE_ROOT
 RUN_ROOT=$SMOKE_ROOT MP_SMOKE=1 MP_MODEL=llava-hf/llava-onevision-qwen2-0.5b-ov-hf MP_INIT=$G05 PY=$PY \
-  python3 $SMOKE_ROOT/scripts/multipolicy_runner.py > $O/runner.log 2>&1
+  python3 $SMOKE_ROOT/scripts/jobs/multipolicy_runner.py > $O/runner.log 2>&1
 echo "runner exit $?"
 echo "== done jobs: $(grep -c . $O/queue_done.txt 2>/dev/null)"; echo "== failed jobs:"; cat $O/queue_failed.txt 2>/dev/null
 echo "== left in queue: $(grep -cvE '^\s*(#|$)' $O/queue.txt)"

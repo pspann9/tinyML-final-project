@@ -500,7 +500,7 @@ def build_parser():
     p.add_argument("--text-context-min", type=int, default=1024, help="passkey haystack tokens (total prompt ~ +1.5k)")
     p.add_argument("--text-context-max", type=int, default=6144)
     p.add_argument("--save-probs-at", type=int, nargs="*", default=[50], help="also save probs_step<N>.json after step N")
-    p.add_argument("--bench", action="store_true", help="benchmark mode: longest prompts (see scripts/bench_multipolicy.sh)")
+    p.add_argument("--bench", action="store_true", help="benchmark mode: longest prompts (see scripts/jobs/bench_multipolicy.sh)")
     return p
 
 

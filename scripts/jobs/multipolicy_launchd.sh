@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run by the LaunchAgent com.tinyml.multipolicy-queue (see
-# scripts/install_multipolicy_launchagent.sh): runs the multi-policy queue
+# scripts/jobs/install_multipolicy_launchagent.sh): runs the multi-policy queue
 # from the frozen run worktree $RUN_ROOT under caffeinate -i, so it survives
 # the Claude session ending and the Mac idling.
 #  - lock dir with a pid check: a second copy exits at once
@@ -25,7 +25,7 @@ echo $$ > $LOCK/pid
 trap 'rm -rf $LOCK' EXIT
 export HF_HUB_OFFLINE=1 RUN_ROOT
 say "launchd wrapper: start (RUN_ROOT=$RUN_ROOT, commit $(git -C $RUN_ROOT rev-parse --short HEAD 2>/dev/null))"
-caffeinate -i /usr/bin/env python3 $RUN_ROOT/scripts/multipolicy_runner.py >> $LOG 2>&1
+caffeinate -i /usr/bin/env python3 $RUN_ROOT/scripts/jobs/multipolicy_runner.py >> $LOG 2>&1
 code=$?
 left=$(grep -cvE '^\s*(#|$)' $OUT/queue.txt 2>/dev/null); left=${left:-0}
 if [ "$left" = 0 ]; then

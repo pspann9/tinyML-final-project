@@ -32,7 +32,7 @@ def test_exp2_block_dry_run(tmp_path, monkeypatch):
     monkeypatch.setenv("RUN_ROOT", str(tmp_path))
     out = tmp_path / "results/multipolicy"
     out.mkdir(parents=True)
-    spec_ = importlib.util.spec_from_file_location("mp_runner_exp2", REPO / "scripts/multipolicy_runner.py")
+    spec_ = importlib.util.spec_from_file_location("mp_runner_exp2", REPO / "scripts/jobs/multipolicy_runner.py")
     R = importlib.util.module_from_spec(spec_)
     spec_.loader.exec_module(R)
     block = exp2_block()

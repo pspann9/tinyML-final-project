@@ -32,7 +32,7 @@ Job lines (`#` starts a comment):
   sh COMMAND...                            any shell command (run from the worktree)
 Relative paths are under results/multipolicy/.
 
-  RUN_ROOT=../tinyML-final-project-run nohup python3 $RUN_ROOT/scripts/multipolicy_runner.py \
+  RUN_ROOT=../tinyML-final-project-run nohup python3 $RUN_ROOT/scripts/jobs/multipolicy_runner.py \
     >> $RUN_ROOT/results/multipolicy/runner.log 2>&1 &
 """
 
@@ -50,13 +50,13 @@ from pathlib import Path
 
 # Worktree the jobs run from (code, data symlinks, results): $RUN_ROOT, else
 # the checkout this script lives in. PYTHONPATH is set from it.
-P = Path(os.environ.get("RUN_ROOT", Path(__file__).resolve().parents[1])).resolve()
-PY = os.environ.get("PY", str(Path(__file__).resolve().parents[1] / "mlx_vlm/.venv/bin/python"))
+P = Path(os.environ.get("RUN_ROOT", Path(__file__).resolve().parents[2])).resolve()
+PY = os.environ.get("PY", str(Path(__file__).resolve().parents[2] / "mlx_vlm/.venv/bin/python"))
 MODEL = os.environ.get("MP_MODEL", str(Path.home() / "models/llava-onevision-qwen2-7b-ov-4bit"))
 # Warm start for every run: element-wise mean of the 7B text gates (runs/7b_lam0.5)
 # and video gates (runs/7b_vnbench_f32_lam0.5); both (28, 4), original head order.
 INIT = os.environ.get("MP_INIT", str(P / "results/multipolicy/init_gates_mean_text_video.npy"))
-# MP_SMOKE=1 (scripts/smoke_multipolicy.sh only): every job runs on ~2
+# MP_SMOKE=1 (scripts/jobs/smoke_multipolicy.sh only): every job runs on ~2
 # questions / prompts and succeeds on any rows; never set it for real runs.
 SMOKE = os.environ.get("MP_SMOKE") == "1"
 OUT = P / "results/multipolicy"

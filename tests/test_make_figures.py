@@ -97,7 +97,7 @@ def test_make_figures_synthetic(tmp_path):
                     "## Head types per layer: exp2_4types", "## D controls", "## Learned heads: exp2_4types",
                     "## Headline"):  # fmt: skip
         assert section in t, section
-    d_ctrl = t.split("## D controls")[1].split("\n\n")[1]
+    d_ctrl = t.split("## D controls")[1].split("\n## ")[0]
     for lab in ("swapDrandom", "swapDreversed", "swapDuniform", "swapD256k4-C256quad", "swapD256k4-D256k1"):
         assert f"| {lab} |" in d_ctrl, lab
     td = t.split("## Training data")[1].split("\n## ")[0]
@@ -111,3 +111,34 @@ def test_make_figures_synthetic(tmp_path):
     assert "mp_exp2_4types_B0.25" in t.split("## Headline")[1].split("\n## ")[0]
     layers = t.split("## Head types per layer: exp1_4types")[1].split("\n\n")[1].splitlines()
     assert len(layers) == 2 + 28 and all(sum(map(int, l.strip("|").split("|")[1:])) == 4 for l in layers[2:])
+
+
+def test_d_controls_vs_parent(tmp_path):
+    spec_ = importlib.util.spec_from_file_location("mf2", ROOT / "results/multipolicy/make_figures.py")
+    mf = importlib.util.module_from_spec(spec_)
+    spec_.loader.exec_module(mf)
+    mf.R, mf.MP = tmp_path / "results", tmp_path / "results/multipolicy"
+    ids = [f"q{i}" for i in range(10)]
+
+    def rows(correct_ids, kv=0.25):
+        return [{"id": i, "type": "ret_edit1", "gt": "A", "pred": "A" if i in correct_ids else "B", "kv_fraction": kv} for i in ids]
+
+    vn = mf.R / "vnbench"
+    pre = "mp_exp1_4types_B0.25_"
+    write(vn / f"{pre[:-1]}_f64.jsonl", rows(ids[:5]))
+    write(vn / f"{pre}swapC256frame-D256k4_f64.jsonl", rows(ids[:6]))  # parent: q0..q5 right
+    write(vn / f"{pre}swapC256frame-D256k4_swapDrandom_f64.jsonl", rows(ids[2:9]))  # +q6..q8, -q0,q1
+    write(vn / f"{pre}swapC256frame-D256k4_swapDuniform_f64.jsonl", rows(ids[:6]))
+    write(vn / f"{pre}swapDrandom_f64.jsonl", rows(ids[:4]))  # no parent
+    write(vn / f"{pre}swapC256frame-D256k4_swapDrandom_ord_f64.jsonl", rows(ids))  # ignored
+    out = []
+    mf.d_analysis(None, out, set(ids))
+    t = "\n".join(out)
+    line = lambda lab: next(l for l in out if l.startswith(f"| {lab} |"))
+    assert line("swapDrandom").endswith("| – |")
+    assert line("swapC256frame-D256k4").endswith("| – |")  # 'swapC256frame-D256k4' has no parent
+    r = line("swapC256frame-D256k4_swapDrandom")
+    assert "swapC256frame-D256k4: +0.100, 3/2, p=1" in r  # 7/10 vs 6/10; 3 only-child, 2 only-parent
+    assert "swapC256frame-D256k4: +0.000, 0/0, p=1" in line("swapC256frame-D256k4_swapDuniform")
+    assert r.split(" | ")[4] == "4/2, p=0.688"  # vs base unchanged: q5..q8 only child, q0,q1 only base
+    assert "_ord" not in t

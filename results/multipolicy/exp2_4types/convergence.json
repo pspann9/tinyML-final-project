@@ -1,0 +1,50 @@
+{
+ "snapshots": [
+  20,
+  50,
+  100,
+  150
+ ],
+ "pairs": [
+  {
+   "from": 20,
+   "to": 50,
+   "r_jaccard": 0.7142857142857143,
+   "non_r_heads": 88,
+   "non_r_type_changed_frac": 0.20454545454545456,
+   "non_r_policy_changed_frac": 0.2840909090909091
+  },
+  {
+   "from": 50,
+   "to": 100,
+   "r_jaccard": 0.7777777777777778,
+   "non_r_heads": 88,
+   "non_r_type_changed_frac": 0.2159090909090909,
+   "non_r_policy_changed_frac": 0.26136363636363635
+  },
+  {
+   "from": 100,
+   "to": 150,
+   "r_jaccard": 0.7142857142857143,
+   "non_r_heads": 88,
+   "non_r_type_changed_frac": 0.22727272727272727,
+   "non_r_policy_changed_frac": 0.23863636363636365
+  }
+ ],
+ "last_steps": 50,
+ "grad_type": {
+  "first_half_mean": 0.03091422252357006,
+  "second_half_mean": 0.04450123481452465,
+  "slope_per_step": 0.0006233628296336924
+ },
+ "grad_param": {
+  "first_half_mean": 0.002025265492538058,
+  "second_half_mean": 0.0012667738697452755,
+  "slope_per_step": -1.5155933857668768e-05
+ },
+ "entropy_tau1": {
+  "first_half_mean": 0.76703265164661,
+  "second_half_mean": 0.7482542764103215,
+  "slope_per_step": -0.0007624282735595097
+ }
+}

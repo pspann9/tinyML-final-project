@@ -355,6 +355,8 @@ INIT=results/multipolicy/init_gates_mean_text_video.npy
   `$PY -u -m textqa.inference --model $MODEL --name mp_exp1_3types_B0.25 --samples 10 --assignment ...`
 - NExT-QA:
   `$PY -u -m videoqa.inference --dataset nextqa --model $MODEL --name mp_exp1_3types_B0.25 --limit 100 --assignment .../assign_B0.25_f32.json`
+- Copy results from a run tree into the repo, with absolute paths removed:
+  `python3 results/multipolicy/sync_results.py RUN_TREE` (`--dry-run` lists what would change).
 - Figures and tables (CPU, partial results OK): `python3 results/multipolicy/make_figures.py`.
   It writes `figures/` and `tables.md`, with exact McNemar tests on the same ids.
 - Head analysis:

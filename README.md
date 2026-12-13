@@ -34,7 +34,7 @@ LLaVA-OneVision-7B, 4-bit. KV cache is the mean over prompts.
 - **NIAH**: 3 RULER tasks x 4K/8K/16K tokens x 10 needle depths (90 prompts).
 - **VNBench**: the 3 retrieval tasks, 64 frames, 150 test questions from the NExT-QA haystacks, which no gates were trained on.
 
-With half of the heads streaming, both sets of gates stay within about 0.05 of full attention on both benchmarks while halving the KV cache. At 25% retrieval heads, video gates hold up better on video and text gates better on text. The 0.5B results are in [`results/SUMMARY.md`](results/SUMMARY.md); regenerate it and the figure with `mlx_vlm/.venv/bin/python scripts/summarize_results.py --figure`. For results by task, length and needle depth, run `textqa.evaluate` or `videoqa.evaluate` on the files in `results/` (see below).
+With half of the heads streaming, both sets of gates stay within about 0.05 of full attention on both benchmarks while halving the KV cache. At 25% retrieval heads, video gates hold up better on video and text gates better on text. The 0.5B results are in [`results/SUMMARY.md`](results/SUMMARY.md); regenerate it and the figure with `mlx_vlm/.venv/bin/python scripts/summarize_results.py --figure`. `mlx_vlm/.venv/bin/python report/make_report_figures.py` redraws the report's figures and prints every number it quotes. For results by task, length and needle depth, run `textqa.evaluate` or `videoqa.evaluate` on the files in `results/` (see below).
 
 ## Getting started
 
@@ -109,24 +109,36 @@ Leave out `--sparsity` and `--gates` for full attention. `--sparsity` is the fra
 
 ```bash
 # Text: passkey retrieval in Paul Graham essays, as in the paper
-(cd mlx_vlm && .venv/bin/python -m mlx_vlm.models.qwen2.duoattention.train --reg-weight 0.5)
+(cd mlx_vlm && .venv/bin/python -m mlx_vlm.models.qwen2.duoattention.train --reg-weight 0.5 --run-name my_text_gates)
 
 # Video: VNBench train split (MSRVTT and ActivityNet haystacks)
-$PY -m videoqa.train_gates --dataset vnbench --frames 32 --reg-weight 0.5 --model ~/models/llava-onevision-qwen2-7b-ov-4bit
+$PY -m videoqa.train_gates --dataset vnbench --frames 32 --reg-weight 0.5 --run-name my_video_gates
 ```
 
-Runs are saved in `mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/<run-name>/`, with a checkpoint every 10 steps; add `--resume` to continue a stopped run.
+Both default to the 0.5B model, 1000 steps and learning rate 0.1. Set `--model`, `--steps`, `--lr` and `--reg-weight` (λ, the gate sparsity penalty) to change them; video training also takes `--frames`. Runs are saved in `mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/<run-name>/`, with a checkpoint every 10 steps; add `--resume` to continue a stopped run.
 
 ### Trained gates
 
-In `mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/`:
+In `mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/`, all trained with λ 0.5 and learning rate 0.1:
 
-| Folder | Model | Trained on |
-|---|---|---|
-| `lam0.5` | 0.5B | text (passkey) |
-| `vnbench_f32_lam0.5` | 0.5B | VNBench video, 32 frames |
-| `7b_lam0.5` | 7B 4-bit | text (passkey) |
-| `7b_vnbench_f32_lam0.5` | 7B 4-bit | VNBench video, 32 frames |
+| Folder | Model | Trained on | Steps |
+|---|---|---|---|
+| `lam0.5` | 0.5B | text (passkey) | 1000 |
+| `vnbench_f32_lam0.5` | 0.5B | VNBench video, 32 frames | 1000 |
+| `7b_lam0.5` | 7B 4-bit | text (passkey) | 200 |
+| `7b_vnbench_f32_lam0.5` | 7B 4-bit | VNBench video, 32 frames | 200 (about 7 hours on an M1 Pro) |
+
+To retrain them from scratch (use a new `--run-name`, or the committed run is overwritten):
+
+```bash
+M7=~/models/llava-onevision-qwen2-7b-ov-4bit
+(cd mlx_vlm && .venv/bin/python -m mlx_vlm.models.qwen2.duoattention.train --reg-weight 0.5 --run-name re_lam0.5)
+$PY -m videoqa.train_gates --dataset vnbench --frames 32 --run-name re_vnbench_f32_lam0.5
+(cd mlx_vlm && .venv/bin/python -m mlx_vlm.models.qwen2.duoattention.train --reg-weight 0.5 --steps 200 --model $M7 --run-name re_7b_lam0.5)
+$PY -m videoqa.train_gates --dataset vnbench --frames 32 --steps 200 --model $M7 --run-name re_7b_vnbench_f32_lam0.5
+```
+
+Training follows the same path every time: a fresh retrain of `lam0.5` matched the committed losses to three decimals over its first 30 steps and picked the same retrieval heads.
 
 ## Further experiments
 
@@ -155,6 +167,7 @@ demo/                        duo_generate.py (generate with DuoAttention), evalu
 scripts/                     setup, data, model, reproduce.sh, summarize_results.py
   jobs/                      the job scripts that produced our results (record only)
 results/                     every result file (see below)
+report/                      make_report_figures.py: the report's figures and every number it quotes
 tests/                       unit tests (pytest)
 ```
 

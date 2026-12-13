@@ -83,6 +83,8 @@ bash scripts/reproduce.sh full 05b   # the 0.5B table
 
 `reproduce.sh` sets up the environment if needed, runs the unit tests, fetches and converts the model, then runs full attention and the committed text and video gates at 75%, 50% and 25% retrieval heads on NIAH and VNBench. It writes `results/repro_SUMMARY.md`, in the same format as `results/SUMMARY.md`. It can be stopped and rerun: prompts already answered are skipped.
 
+**What to expect.** `repro_SUMMARY.md` compares every rerun prompt with the committed results. VNBench answers (the highest-scoring option letter) reproduced exactly in our check from a fresh clone. NIAH answers are generated text: on identical prompts they matched on 57 to 60 of every 60, since small numerical differences between machines or library versions can change a close call. For the UUID task (`niah_multikey_3`), the committed runs predate a fix that made its prompts the same in every process, so those prompts differ and that task's accuracy can move a little.
+
 NIAH needs no data. VNBench needs its videos (see [Data and models](#data-and-models)); without them, `reproduce.sh` runs NIAH only.
 
 ## Running single experiments

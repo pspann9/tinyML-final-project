@@ -140,17 +140,18 @@ def agreement(new, old, key, score):
     pairs = [(r, old[key(r)]) for r in new if key(r) in old]
     if not pairs:
         return "no shared prompts"
-    same = sum(a["pred"] == b["pred"] for a, b in pairs)
-    return (f"{same}/{len(pairs)} same answer, acc {score([a for a, _ in pairs]):.3f} "
-            f"vs {score([b for _, b in pairs]):.3f}")
+    same_prompt = [(a, b) for a, b in pairs if a["tokens"] == b["tokens"] and a["gt"] == b["gt"]]
+    same = sum(a["pred"] == b["pred"] for a, b in same_prompt)
+    return (f"{len(same_prompt)}/{len(pairs)} same prompt, {same}/{len(same_prompt)} of those same answer; "
+            f"acc {score([a for a, _ in pairs]):.3f} vs {score([b for _, b in pairs]):.3f}")
 
 
 def compare(prefix, model):
     """Rerun (prefix) against committed results, prompt by prompt."""
     lines = [f"## {TITLES[model]}: rerun vs committed results", "",
-             "Only prompts in both runs count. NIAH answers are generated text, so a different "
-             "tokenizer or MLX version can change some of them; VNBench answers are the "
-             "highest-scoring option letter.", "",
+             "Only prompts in both runs count. A prompt is the same if its token count and answer "
+             "match. Committed NIAH runs made before the UUID-order fix have different prompts for "
+             "the UUID task (niah_multikey_3), so a third of NIAH prompts differ from them.", "",
              "| Setting | Retrieval heads | NIAH | VNBench |", "|---|---|---|---|"]
     new_rows = collect(REPRO, prefix, model)
     old_rows = collect(COMMITTED[model], "", model)

@@ -4,7 +4,7 @@ Branch `exp/multipolicy-gates`.
 Code: `mlx_vlm/mlx_vlm/models/qwen2/duoattention/multipolicy.py` (policies, attention
 kernel, gates, hard assignment), `videoqa/train_gates_multipolicy.py` (training),
 `videoqa/assign_multipolicy.py` (hard assignment, C swap, sparsity -> budget),
-`videoqa/inference.py` / `textqa/inference.py` (`--assignment`), `scripts/multipolicy_runner.py`
+`videoqa/inference.py` / `textqa/inference.py` (`--assignment`), `scripts/jobs/multipolicy_runner.py`
 (queue), `results/multipolicy/make_figures.py` (figures and tables, CPU only),
 `videoqa/multipolicy_heads.py` (head analysis), `videoqa/inference_efficiency.py`
 (measured latency / memory). Tests: `tests/test_multipolicy.py`.
@@ -340,7 +340,7 @@ INIT=results/multipolicy/init_gates_mean_text_video.npy
 
 - Unit tests (CPU): `$PY -m pytest -q tests/test_multipolicy.py`
 - 0.5B smoke test + 7B step-time benchmark (each waits for a free GPU):
-  `bash scripts/bench_multipolicy.sh` (logs in `results/multipolicy/bench/`)
+  `bash scripts/jobs/bench_multipolicy.sh` (logs in `results/multipolicy/bench/`)
 - One training run by hand:
   `nice -n 10 $PY -u -m videoqa.train_gates_multipolicy --policies exp1 --run-name exp1_3types --model $MODEL --init-gates $INIT --steps 100 --frames 16 --reg-weight 0.5 --lr 0.1`.
   Add `--resume` to continue from `results/multipolicy/<run>/checkpoint.safetensors`
@@ -376,7 +376,7 @@ ln -s $REPO/data/vnbench data/vnbench   # if not already there
 ln -s $REPO/data/nextqa data/nextqa
 ```
 
-- The runner and `scripts/bench_multipolicy.sh` take the worktree root from `$RUN_ROOT`
+- The runner and `scripts/jobs/bench_multipolicy.sh` take the worktree root from `$RUN_ROOT`
   (default: their own checkout) and set `PYTHONPATH=$RUN_ROOT/mlx_vlm` from it. All
   other paths are relative to the code's own file.
 - Results, checkpoints and logs go under `$RUN_ROOT/results/` (training runs:
@@ -385,7 +385,7 @@ ln -s $REPO/data/nextqa data/nextqa
   PAUSE`, wait for the current job to end, then `git -C $RUN_ROOT checkout --detach
   <commit>` and `rm PAUSE`.
 
-`scripts/multipolicy_runner.py` runs `$RUN_ROOT/results/multipolicy/queue.txt` top to bottom:
+`scripts/jobs/multipolicy_runner.py` runs `$RUN_ROOT/results/multipolicy/queue.txt` top to bottom:
 
 - **Taking jobs.** It re-reads the file before every job, so you can edit, insert, reorder
   or delete lines at any time; the running job is not affected. See the runner docstring
@@ -398,9 +398,9 @@ ln -s $REPO/data/nextqa data/nextqa
 - **Resuming.** Every job resumes: training from its checkpoint, evals from their jsonl.
 
 **Launch (LaunchAgent, survives the session ending and idling).**
-`scripts/install_multipolicy_launchagent.sh` writes and loads
+`scripts/jobs/install_multipolicy_launchagent.sh` writes and loads
 `~/Library/LaunchAgents/com.tinyml.multipolicy-queue.plist`. It runs
-`scripts/multipolicy_launchd.sh` from `$RUN_ROOT`, which:
+`scripts/jobs/multipolicy_launchd.sh` from `$RUN_ROOT`, which:
 
 - holds a lock dir with a pid check;
 - runs the runner under `caffeinate -i`;
@@ -412,11 +412,11 @@ The runner writes a `HEARTBEAT` line every 5 min to
 prefix `ERROR`.
 
 ```
-bash $RUN_ROOT/scripts/install_multipolicy_launchagent.sh
+bash $RUN_ROOT/scripts/jobs/install_multipolicy_launchagent.sh
 # without launchd:
-nohup caffeinate -i python3 $RUN_ROOT/scripts/multipolicy_runner.py \
+nohup caffeinate -i python3 $RUN_ROOT/scripts/jobs/multipolicy_runner.py \
     >> $RUN_ROOT/results/multipolicy/runner.log 2>&1 &
-RUN_ROOT=... SPS=<s/step> python3 $RUN_ROOT/scripts/multipolicy_runner.py plan   # ETAs
+RUN_ROOT=... SPS=<s/step> python3 $RUN_ROOT/scripts/jobs/multipolicy_runner.py plan   # ETAs
 ```
 
 - **Insert Exp2 next:** add a line at the top of `queue.txt` (just below the comments),
@@ -432,4 +432,4 @@ RUN_ROOT=... SPS=<s/step> python3 $RUN_ROOT/scripts/multipolicy_runner.py plan  
 
 ## Status / results
 
-See `tables.md` (generated) and the sections below, filled in as runs finish.
+All runs are finished. The final tables are in [`tables.md`](tables.md); `python results/multipolicy/make_figures.py` regenerates it and draws the figures into `figures/`.

@@ -128,7 +128,7 @@ In `mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/`:
 
 ### Multi-policy heads
 
-Beyond DuoAttention's two head types, we also try giving each KV head one of several policies: full attention, streaming windows of different sizes, or streaming plus one summary token per segment of frames (the mean of its keys and values). The design, run queue and results are in [`results/multipolicy/README.md`](results/multipolicy/README.md). Its figures and tables are drawn from whatever results exist (CPU only):
+Beyond DuoAttention's two head types, we also try giving each KV head one of several policies: full attention, streaming windows of different sizes, or streaming plus one summary token per segment of frames (the mean of its keys and values). The design and runs are in [`results/multipolicy/README.md`](results/multipolicy/README.md) and the final results in [`results/multipolicy/tables.md`](results/multipolicy/tables.md). To regenerate the tables and draw the figures (CPU only):
 
 ```bash
 mlx_vlm/.venv/bin/python results/multipolicy/make_figures.py   # results/multipolicy/figures/*.png, tables.md
@@ -148,8 +148,8 @@ mlx_vlm/                     mlx-vlm, with our changes
 textqa/                      NIAH benchmark: prompt generation, inference, scoring
 videoqa/                     VNBench and NExT-QA loaders, video inference, scoring, video gate training
 demo/                        duo_generate.py (generate with DuoAttention), evaluate_video.py
-scripts/                     setup, data, model, reproduce.sh, summarize_results.py,
-                             multi-policy job runner; jobs/ has the scripts behind our results
+scripts/                     setup, data, model, reproduce.sh, summarize_results.py
+  jobs/                      the job scripts that produced our results (record only)
 results/                     every result file (.jsonl, one line per prompt); README lists which is which
 tests/                       unit tests (pytest)
 ```

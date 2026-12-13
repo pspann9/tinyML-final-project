@@ -7,7 +7,7 @@ from videoqa.evaluate import by_depth, four_try_accuracy
 import videoqa.frames as frames_mod
 from videoqa.frames import frame_indices, sample_frames
 from videoqa.nextqa.dataset import load_nextqa
-from videoqa.vnbench.dataset import haystack_split, load_vnbench
+from videoqa.vnbench.dataset import ANNOTATIONS, haystack_split, load_vnbench
 
 # 100 s video at 10 fps: 1000 frames. 8 even samples are ~143 frames apart.
 
@@ -76,6 +76,7 @@ def test_haystack_split_by_source():
     assert haystack_split("v_Yg03CCu9GMo_cnt_edit2") == "train"  # ActivityNet
 
 
+@pytest.mark.skipif(not ANNOTATIONS.exists(), reason="needs data/vnbench (scripts/get_data.sh)")
 def test_vnbench_splits_on_real_annotations():
     train = load_vnbench("train", tasks=None)
     test = load_vnbench("test")

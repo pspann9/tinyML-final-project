@@ -3,8 +3,8 @@
   mlx_vlm/.venv/bin/python -m videoqa.pooled_probe.summarize_profile results/pooled_probe/profile_05b.jsonl
 """
 
+import argparse
 import json
-import sys
 from collections import defaultdict
 from pathlib import Path
 
@@ -54,7 +54,9 @@ def table(groups, title):
 
 
 def main():
-    path = sys.argv[1]
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("profile", help="profile_attention.py output (.jsonl)")
+    path = p.parse_args().profile
     rows = load(path)
     out_dir = Path(path).parent
     n_q = len({r["id"] for r in rows})

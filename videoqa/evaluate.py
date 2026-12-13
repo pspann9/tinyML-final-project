@@ -8,8 +8,8 @@ all 4 tries were run), VNBench retrieval accuracy by needle depth, and the
 mean KV cache size and time per question.
 """
 
+import argparse
 import json
-import sys
 from collections import defaultdict
 from pathlib import Path
 
@@ -60,7 +60,9 @@ def report(rows):
 
 
 def main():
-    for path in sys.argv[1:]:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("files", nargs="+", help="result .jsonl files")
+    for path in p.parse_args().files:
         print(Path(path).name)
         print(report(load_results(path)))
 

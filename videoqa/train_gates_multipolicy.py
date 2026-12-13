@@ -9,7 +9,7 @@ with costs at the eval length (64 frames, ~12.6k tokens). tau anneals
 linearly from --tau-start to --tau-end over the run (both gate levels).
 
 Run from the project root, e.g. (results in results/multipolicy/<run-name>/):
-  PYTHONPATH=mlx_vlm python -u -m videoqa.train_gates_multipolicy --policies exp1 \
+  mlx_vlm/.venv/bin/python -u -m videoqa.train_gates_multipolicy --policies exp1 \
     --run-name exp1_3types --model ~/models/llava-onevision-qwen2-7b-ov-4bit \
     --init-gates mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/7b_vnbench_f32_lam0.5/gates.npy
 Add --resume (same arguments) to continue from the last checkpoint.

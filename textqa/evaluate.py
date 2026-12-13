@@ -7,8 +7,8 @@ depth for each length (the NIAH length x depth grid), and the mean KV cache
 size and time per prompt for each length.
 """
 
+import argparse
 import json
-import sys
 from pathlib import Path
 
 DEPTH_BINS = (0.0, 0.2, 0.4, 0.6, 0.8, 1.01)
@@ -46,7 +46,9 @@ def report(rows):
 
 
 def main():
-    for path in sys.argv[1:]:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("files", nargs="+", help="result .jsonl files")
+    for path in p.parse_args().files:
         print(Path(path).name)
         print(report(load_results(path)))
 

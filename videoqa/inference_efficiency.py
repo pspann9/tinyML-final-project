@@ -3,7 +3,7 @@ prompts at 64 frames, for full attention, DuoAttention (the real DuoKVCache,
 --duo-assignment) and multi-policy assignments with C heads (--assignment:
 the bounded per-policy cache in multipolicy.py, single-pass prefill).
 
-  PYTHONPATH=mlx_vlm python -m videoqa.inference_efficiency --model ~/models/llava-onevision-qwen2-7b-ov-4bit \
+  mlx_vlm/.venv/bin/python -m videoqa.inference_efficiency --model ~/models/llava-onevision-qwen2-7b-ov-4bit \
     --duo-assignment results/multipolicy/duo_retrain/assign_B0.25.json --name duo_B0.25
 
 Writes one json line per (config, prompt, chunk size) to

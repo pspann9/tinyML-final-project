@@ -14,7 +14,7 @@ The visual mass is further characterised: entropy over frames, entropy over
 the 196 patches inside a frame, and whether the same patch indices win in
 every frame.
 
-  PYTHONPATH=mlx_vlm mlx_vlm/.venv/bin/python -m videoqa.pooled_probe.profile_attention \
+  mlx_vlm/.venv/bin/python -m videoqa.pooled_probe.profile_attention \
     --gates mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/vnbench_f32_lam0.5/gates.npy
 """
 

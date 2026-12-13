@@ -1,5 +1,10 @@
 """NIAH prompt generation (textqa/niah.py), with a whitespace "tokenizer"."""
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
 from textqa.evaluate import report
@@ -52,6 +57,17 @@ def test_same_seed_same_prompt_and_depths_span_0_to_1():
     assert [s["prompt"] for s in a] == [s["prompt"] for s in b]
     assert [s["depth"] for s in a] == [0.0, 0.25, 0.5, 0.75, 1.0]
     assert len({s["answer"] for s in a}) == 5
+
+
+@pytest.mark.parametrize("task", list(TASKS))
+def test_same_prompt_in_every_process(task):
+    """Prompts must not depend on Python's per-process string hashing (set order)."""
+    code = ("from textqa.niah import make_sample; "
+            f"print(make_sample({task!r}, 1500, 0.5, 'seed', lambda t: len(t.split()))['prompt'])")
+    root = Path(__file__).resolve().parents[1]
+    prompts = {subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True, text=True, check=True,
+                              env={**os.environ, "PYTHONHASHSEED": str(h)}).stdout for h in (1, 2, 3)}
+    assert len(prompts) == 1
 
 
 def test_noise_haystack_is_only_noise_and_the_needle():

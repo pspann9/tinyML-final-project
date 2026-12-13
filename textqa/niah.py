@@ -80,9 +80,9 @@ def make_keys(kind, rng, count):
     """`count` distinct keys."""
     if kind == "words":
         return rng.sample(word_keys(), count)
-    keys = set()
+    keys = {}  # a dict, not a set: its order is the draw order, the same in every process
     while len(keys) < count:
-        keys.add(make_uuid(rng))
+        keys[make_uuid(rng)] = None
     return list(keys)
 
 

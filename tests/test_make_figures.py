@@ -213,3 +213,24 @@ def test_ord60_table(tmp_path):
     cells = [c.strip() for c in line("mp_exp2_4types_B0.25_ord60").strip("|").split("|")]
     assert cells[8] == "5/0, p=0.0625" and cells[9] == "+0.000"
     assert [c.strip() for c in line("7b_full_ord60").strip("|").split("|")][6:10] == ["", "", "", ""]
+
+
+def test_full_reference_must_be_7b(tmp_path):
+    """A 0.5B full-attention file (12288 B/token) must never pass as the 7B reference (57344 B/token)."""
+    import importlib.util
+    import json
+
+    import pytest
+
+    spec = importlib.util.spec_from_file_location("mf", Path(__file__).resolve().parents[1] / "results/multipolicy/make_figures.py")
+    mf = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mf)
+    rows7 = [{"id": "a", "tokens": 12589, "kv_bytes": 734003200}]  # real 7B row (cache allocated to 12800)
+    rows05 = [{"id": "a", "tokens": 12589, "kv_bytes": 157286400}]  # real 0.5B row
+    assert mf.model_of_full(rows7) == "7B" and mf.model_of_full(rows05) == "0.5B"
+    good, bad = tmp_path / "good.jsonl", tmp_path / "bad.jsonl"
+    good.write_text(json.dumps(rows7[0]) + "\n")
+    bad.write_text(json.dumps(rows05[0]) + "\n")
+    mf.check_full_references([good, tmp_path / "missing.jsonl"])  # missing files are skipped
+    with pytest.raises(SystemExit):
+        mf.check_full_references([good, bad])

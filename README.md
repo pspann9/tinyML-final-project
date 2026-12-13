@@ -136,7 +136,6 @@ scripts/                     setup, data, model, reproduce.sh, summarize_results
                              and the job scripts used for our own runs
 results/                     every result file (.jsonl, one line per prompt) and logs
 tests/                       unit tests (pytest)
-benchmarks/                  latency, memory and accuracy micro-benchmarks
 ```
 
 ## Tests

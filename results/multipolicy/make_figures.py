@@ -51,6 +51,17 @@ def load(path):
     return [json.loads(l) for l in path.read_text().splitlines() if l.strip()]
 
 
+# Model folders known to hold the same weights under another name. Teammate 3's
+# llava-ov-7b-4bit gave bit-identical answer logits to ours on 4 VNBench questions
+# rerun with their exact assignment (2026-12-12), so their runs merge with ours.
+MODEL_ALIASES = {"llava-ov-7b-4bit": "llava-onevision-qwen2-7b-ov-4bit"}
+
+
+def model_name(path):
+    name = Path(str(path)).name
+    return MODEL_ALIASES.get(name, name)
+
+
 # Full-attention KV bytes per prompt token: 2 (K, V) x layers x KV heads x head_dim x 2 bytes (fp16).
 KV_PER_TOKEN = {"7B": 2 * 28 * 4 * 128 * 2, "0.5B": 2 * 24 * 2 * 64 * 2}
 
@@ -113,7 +124,7 @@ def merge_nested(full_rows):
             if set(ids) != nested_subset_ids(full_rows, n):
                 print(f"{name}: merged ids are not the nested {n} yet ({len(ids)} rows); skipped")
                 break
-            keys = {(r.get("run_args", {}).get("assignment_sha"), Path(str(r.get("run_args", {}).get("model"))).name, r["frames"]) for r in rows}
+            keys = {(r.get("run_args", {}).get("assignment_sha"), model_name(r.get("run_args", {}).get("model")), r["frames"]) for r in rows}
             if len(keys) != 1 or any("run_args" not in r for r in rows):
                 print(f"WARNING {name}: files mix assignments/models/frames {keys}; not merged")
                 break

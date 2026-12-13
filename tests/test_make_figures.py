@@ -234,3 +234,13 @@ def test_full_reference_must_be_7b(tmp_path):
     mf.check_full_references([good, tmp_path / "missing.jsonl"])  # missing files are skipped
     with pytest.raises(SystemExit):
         mf.check_full_references([good, bad])
+
+
+def test_model_alias_merges_teammate_folder():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("mf", Path(__file__).resolve().parents[1] / "results/multipolicy/make_figures.py")
+    mf = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mf)
+    assert mf.model_name("/Users/x/models/llava-ov-7b-4bit") == mf.model_name("/Users/y/models/llava-onevision-qwen2-7b-ov-4bit")
+    assert mf.model_name("/m/llava-onevision-qwen2-0.5b-ov") != mf.model_name("/m/llava-onevision-qwen2-7b-ov-4bit")

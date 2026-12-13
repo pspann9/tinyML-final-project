@@ -38,7 +38,7 @@ With half of the heads streaming, both sets of gates stay within about 0.05 of f
 
 ## Getting started
 
-You need an Apple Silicon Mac (MLX runs only there) and Python 3.10 or newer. 16 GB of memory is enough for everything here, including 7B gate training at 32 frames.
+You need an Apple Silicon Mac (MLX runs only there) with 16 GB of memory, and Python 3.10 or newer.
 
 ```bash
 git clone https://github.com/pspann9/tinyML-final-project.git
@@ -77,13 +77,13 @@ Leave out `--sparsity` and `--gates` to compare with full attention.
 
 ```bash
 bash scripts/reproduce.sh            # quick check: 0.5B, a few prompts per setting
-bash scripts/reproduce.sh full       # the 7B table above (about a day)
+bash scripts/reproduce.sh full       # the 7B table above
 bash scripts/reproduce.sh full 05b   # the 0.5B table
 ```
 
 `reproduce.sh` sets up the environment if needed, runs the unit tests, fetches and converts the model, then runs full attention and the committed text and video gates at 75%, 50% and 25% retrieval heads on NIAH and VNBench. It writes `results/repro_SUMMARY.md`, in the same format as `results/SUMMARY.md`. It can be stopped and rerun: prompts already answered are skipped.
 
-**What to expect.** `repro_SUMMARY.md` compares every rerun prompt with the committed results. VNBench answers (the highest-scoring option letter) reproduced exactly in our check from a fresh clone. NIAH answers are generated text: on identical prompts they matched on 57 to 60 of every 60, since small numerical differences between machines or library versions can change a close call. For the UUID task (`niah_multikey_3`), the committed runs predate a fix that made its prompts the same in every process, so those prompts differ and that task's accuracy can move a little.
+The summary also compares every rerun prompt with the committed results. VNBench answers should match exactly; a few generated NIAH answers can differ between machines. The committed NIAH runs predate a fix to the UUID task's prompts (`niah_multikey_3`), so those prompts differ.
 
 NIAH needs no data. VNBench needs its videos (see [Data and models](#data-and-models)); without them, `reproduce.sh` runs NIAH only.
 
@@ -126,7 +126,7 @@ In `mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/`, all trained with λ 0.5 an
 | `lam0.5` | 0.5B | text (passkey) | 1000 |
 | `vnbench_f32_lam0.5` | 0.5B | VNBench video, 32 frames | 1000 |
 | `7b_lam0.5` | 7B 4-bit | text (passkey) | 200 |
-| `7b_vnbench_f32_lam0.5` | 7B 4-bit | VNBench video, 32 frames | 200 (about 7 hours on an M1 Pro) |
+| `7b_vnbench_f32_lam0.5` | 7B 4-bit | VNBench video, 32 frames | 200 |
 
 To retrain them from scratch (use a new `--run-name`, or the committed run is overwritten):
 
@@ -137,8 +137,6 @@ $PY -m videoqa.train_gates --dataset vnbench --frames 32 --run-name re_vnbench_f
 (cd mlx_vlm && .venv/bin/python -m mlx_vlm.models.qwen2.duoattention.train --reg-weight 0.5 --steps 200 --model $M7 --run-name re_7b_lam0.5)
 $PY -m videoqa.train_gates --dataset vnbench --frames 32 --steps 200 --model $M7 --run-name re_7b_vnbench_f32_lam0.5
 ```
-
-Training follows the same path every time: a fresh retrain of `lam0.5` matched the committed losses to three decimals over its first 30 steps and picked the same retrieval heads.
 
 ## Further experiments
 
@@ -215,7 +213,7 @@ Other runs:
 ## Tests
 
 ```bash
-mlx_vlm/.venv/bin/python -m pytest -m "not slow"   # about 30 s
+mlx_vlm/.venv/bin/python -m pytest -m "not slow"
 mlx_vlm/.venv/bin/python -m pytest                 # also loads the real 0.5B model
 ```
 

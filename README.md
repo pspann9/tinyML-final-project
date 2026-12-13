@@ -4,6 +4,8 @@
 
 DuoAttention gives each attention head a trained gate. Heads with high gates are *retrieval heads* and keep the full KV cache. The rest become *streaming heads*: they keep only 64 "sink" tokens and the 256 most recent tokens, so the KV cache shrinks roughly in proportion to the number of streaming heads. The original paper trains the gates on text. We ask whether gates trained on text carry over to video, and whether gates trained on video do better, at 0.5B and 7B.
 
+**Team:** Parker Spann, Jacob Dell, Tim Minicozzi, Hansen Fan (MIT 6.5940, Fall 2026)
+
 **Report:** _link coming soon_ · **Results:** [below](#results) · **Reproduce:** [`bash scripts/reproduce.sh`](#reproducing-the-results-one-command)
 
 What this repository adds to [mlx-vlm](https://github.com/Neywa-Labs/mlx-vlm) (bundled in `mlx_vlm/`):
@@ -128,7 +130,7 @@ In `mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/`:
 
 ### Multi-policy heads
 
-Beyond DuoAttention's two head types, we also try giving each KV head one of several policies: full attention, streaming windows of different sizes, or streaming plus one summary token per segment of frames (the mean of its keys and values). The design and runs are in [`results/multipolicy/README.md`](results/multipolicy/README.md) and the final results in [`results/multipolicy/tables.md`](results/multipolicy/tables.md). To regenerate the tables and draw the figures (CPU only):
+Beyond DuoAttention's two head types, we also try giving each KV head one of several policies: full attention, streaming windows of different sizes, or streaming plus one summary token per segment of frames (the mean of its keys and values). The design notes and run log are in [`results/multipolicy/NOTES.md`](results/multipolicy/NOTES.md) and the final results in [`results/multipolicy/tables.md`](results/multipolicy/tables.md). To regenerate the tables and draw the figures (CPU only):
 
 ```bash
 mlx_vlm/.venv/bin/python results/multipolicy/make_figures.py   # results/multipolicy/figures/*.png, tables.md
@@ -150,9 +152,50 @@ videoqa/                     VNBench and NExT-QA loaders, video inference, scori
 demo/                        duo_generate.py (generate with DuoAttention), evaluate_video.py
 scripts/                     setup, data, model, reproduce.sh, summarize_results.py
   jobs/                      the job scripts that produced our results (record only)
-results/                     every result file (.jsonl, one line per prompt); README lists which is which
+results/                     every result file (see below)
 tests/                       unit tests (pytest)
 ```
+
+### Result files
+
+Each `.jsonl` file in `results/` holds one line per prompt: the prediction, the answer, the score, the KV cache size (`kv_bytes`) and the time. A `.log` with the same name is that run's console output. Score any file with `python -m textqa.evaluate` (NIAH) or `python -m videoqa.evaluate` (VNBench). "Sparsity" (`s`) in a file name is the fraction of heads made streaming; `r` is the fraction kept as retrieval heads (`r25` = `s0.75`).
+
+The files behind the results table, in `results/niah/` and `results/vnbench/`:
+
+| Setting | NIAH | VNBench |
+|---|---|---|
+| 7B full attention | `7b_full` | `videog_v1_7b_full_f64` |
+| 7B text gates | `7b_textgates_s{0.25,0.5,0.75}` | `7b_textgates_s{0.25,0.5,0.75}_f64` |
+| 7B video gates | `7b_videogates_run2_s{0.25,0.5,0.75}` | `videog_v1_7b_r{75,50,25}_f64` |
+| 0.5B full attention | `textg_v1_05b_full` | `textg_v1_05b_full_f64` |
+| 0.5B text gates | `textg_v1_05b_r{75,50,25}` | `textg_v1_05b_r{75,50,25}_f64` |
+| 0.5B video gates | `videog_v1_05b_r{75,50,25}` | `vnbench_f32gates_s{0.25,0.5,0.75}_f64` |
+
+Other runs:
+
+- `niah/7b_videogates_s*`: an earlier run of the same 7B video-gate NIAH setting as `run2`, on another machine.
+- `niah/full`, `niah/textgates_s*`, `vnbench/05b_full_f64`: an earlier 0.5B sweep, including sparsities 0.875 and 1.0 (`vnbench/vnbench_f32gates_s0.875`, `s1.0` for video).
+- `vnbench/mp_*`, `niah/mp_*`, `nextqa/`, `multipolicy/`: the multi-policy experiments.
+- `pooled_probe/`, `vnbench/7b_textgates_s0.75_sanity_p0_f64`: the pooled-head probe.
+- `logs/`: queue logs of the job scripts below.
+
+### Job scripts
+
+`scripts/jobs/` holds the scripts that produced the committed results, kept as a record of the exact settings. They ran unattended on our Macs: each waits for the GPU to be free and resumes where it stopped, and a macOS login item restarts it until it finishes. To reproduce the results, use `scripts/reproduce.sh` instead.
+
+| Script | What it ran |
+|---|---|
+| `niah_sweep.sh` | 0.5B NIAH: full attention and text gates at 5 sparsities |
+| `niah_7b.sh` | 7B: download, convert to 4-bit, NIAH with full attention and text gates |
+| `eval_7b_textgates_video.sh` | 7B text gates: NIAH at sparsity 0.25, VNBench at 0.25 / 0.5 / 0.75 |
+| `eval_7b_videogates_text.sh` | 7B video gates on NIAH at 0.25 / 0.5 / 0.75 |
+| `train_7b_video.sh` | 7B video gate training with the paper's lr 0.02 and lambda 0.05 (not finished) |
+| `probe_train_memory.py` | peak memory and time per step of gate training at a given frame count |
+| `multipolicy_runner.py` | the multi-policy experiments: runs `results/multipolicy/queue.txt` top to bottom |
+| `multipolicy_launchd.sh`, `install_multipolicy_launchagent.sh` | run `multipolicy_runner.py` as a login item that restarts after crashes and reboots |
+| `smoke_multipolicy.sh` | every queue line on the 0.5B model for a few steps, as a check before a long run |
+| `bench_multipolicy.sh` | measured latency and memory of the multi-policy kernels |
+| `pooled_probe_7b.sh` | the pooled-head probe evals on VNBench |
 
 ## Tests
 

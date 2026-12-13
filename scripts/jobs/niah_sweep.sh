@@ -3,7 +3,7 @@
 # at 5 sparsities. Safe to rerun: textqa.inference skips prompts already
 # answered. A LaunchAgent (~/Library/LaunchAgents/com.tinyml.niah-sweep.plist)
 # reruns this at login until it finishes, then the script removes it.
-P=$(cd "$(dirname "$0")/.." && pwd); cd $P
+P=$(cd "$(dirname "$0")/../.." && pwd); cd $P
 PY=$P/mlx_vlm/.venv/bin/python
 GATES=$P/mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/lam0.5/gates.npy
 PLIST=$HOME/Library/LaunchAgents/com.tinyml.niah-sweep.plist

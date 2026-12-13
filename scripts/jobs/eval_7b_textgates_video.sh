@@ -8,7 +8,7 @@
 # Each config is skipped if done and resumed if partly done.
 # A LaunchAgent (com.tinyml.eval-7b-textgates-video) reruns this at login
 # until it finishes, and 5 min after it exits with an error.
-P=$(cd "$(dirname "$0")/.." && pwd); cd $P
+P=$(cd "$(dirname "$0")/../.." && pwd); cd $P
 PY=$P/mlx_vlm/.venv/bin/python
 MODEL=$HOME/models/llava-onevision-qwen2-7b-ov-4bit
 TEXT_GATES=$P/mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/7b_lam0.5/gates.npy

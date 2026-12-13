@@ -133,8 +133,8 @@ textqa/                      NIAH benchmark: prompt generation, inference, scori
 videoqa/                     VNBench and NExT-QA loaders, video inference, scoring, video gate training
 demo/                        duo_generate.py (generate with DuoAttention), evaluate_video.py
 scripts/                     setup, data, model, reproduce.sh, summarize_results.py,
-                             and the job scripts used for our own runs
-results/                     every result file (.jsonl, one line per prompt) and logs
+                             multi-policy job runner; jobs/ has the scripts behind our results
+results/                     every result file (.jsonl, one line per prompt); README lists which is which
 tests/                       unit tests (pytest)
 ```
 

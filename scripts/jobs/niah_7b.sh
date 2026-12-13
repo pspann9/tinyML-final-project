@@ -1,6 +1,6 @@
 #!/bin/bash
 # NIAH eval of 4-bit LLaVA-OneVision-7B with the text-trained 7B gates
-# (runs/7b_lam0.5). Queued after scripts/niah_sweep.sh (the 0.5B sweep).
+# (runs/7b_lam0.5). Queued after scripts/jobs/niah_sweep.sh (the 0.5B sweep).
 # Each step is skipped if already done:
 #  1. download llava-hf/llava-onevision-qwen2-7b-ov-hf (bf16, 15 GB); network
 #     only, so it runs while the 0.5B sweep uses the GPU
@@ -10,7 +10,7 @@
 #  4. NIAH, 10 prompts per task x length: full attention, gates at 0.5, 0.75
 # A LaunchAgent (com.tinyml.niah-7b) reruns this at login until it finishes,
 # and 5 min after any exit with an error (only a failed download exits so).
-P=$(cd "$(dirname "$0")/.." && pwd); cd $P
+P=$(cd "$(dirname "$0")/../.." && pwd); cd $P
 PY=$P/mlx_vlm/.venv/bin/python
 HF=llava-hf/llava-onevision-qwen2-7b-ov-hf
 HF_CACHE=$HOME/.cache/huggingface/hub/models--llava-hf--llava-onevision-qwen2-7b-ov-hf

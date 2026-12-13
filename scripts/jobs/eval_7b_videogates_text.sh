@@ -3,11 +3,11 @@
 # gates (runs/7b_vnbench_f32_lam0.5) on NIAH text, 10 prompts per task x
 # length (as the 7B text-gate runs), at s0.5, s0.75, s0.25 (50/25/75%
 # retrieval heads); outputs 7b_videogates_run2_s* (Tim ran the same
-# config as 7b_videogates_s*). Waits for scripts/eval_7b_textgates_video.sh to finish.
+# config as 7b_videogates_s*). Waits for scripts/jobs/eval_7b_textgates_video.sh to finish.
 # Each config is skipped if done and resumed if partly done.
 # A LaunchAgent (com.tinyml.eval-7b-videogates-text) reruns this at login
 # until it finishes, and 5 min after it exits with an error.
-P=$(cd "$(dirname "$0")/.." && pwd); cd $P
+P=$(cd "$(dirname "$0")/../.." && pwd); cd $P
 PY=$P/mlx_vlm/.venv/bin/python
 MODEL=$HOME/models/llava-onevision-qwen2-7b-ov-4bit
 VIDEO_GATES=$P/mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/7b_vnbench_f32_lam0.5/gates.npy
@@ -25,7 +25,7 @@ trap 'rm -rf $LOCK' EXIT
 export HF_HUB_OFFLINE=1
 
 busy() { ps -axo command | grep -Eq "^/[^ ]*Python[^ ]* .*(-m (videoqa\.inference|textqa\.inference|videoqa\.train_gates|mlx_vlm\.models\.qwen2\.duoattention\.train|mlx_vlm\.convert)|probe_train_memory)"; }
-say "waiting for scripts/eval_7b_textgates_video.sh to finish and the GPU to be free"
+say "waiting for scripts/jobs/eval_7b_textgates_video.sh to finish and the GPU to be free"
 while [ -f $PREV_PLIST ] || [ -d $P/results/.eval-7b-textgates-video.lock ] || busy; do sleep 60; done
 
 ok=1

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Gate training for 4-bit LLaVA-OneVision-7B on VNBench video, 200 steps,
 # with the DuoAttention paper's lr 0.02 and lambda 0.05. 32 frames if that
-# fits, otherwise 16. Queued after scripts/niah_7b.sh (the 7B NIAH eval):
+# fits, otherwise 16. Queued after scripts/jobs/niah_7b.sh (the 7B NIAH eval):
 #  1. wait for the 7B NIAH eval to finish and the GPU to be free
 #  2. for 32 then 16 frames, a 4-step probe on the longest prompts (once;
 #     kept in probe_f<N>.log). Over 16 GB a peak above ~11 GiB swaps; that
@@ -12,7 +12,7 @@
 #     checkpoint if there is one)
 # A LaunchAgent (com.tinyml.train-7b-video) reruns this at login until it
 # finishes, and 5 min after it exits with an error (e.g. a crash mid-run).
-P=$(cd "$(dirname "$0")/.." && pwd); cd $P
+P=$(cd "$(dirname "$0")/../.." && pwd); cd $P
 PY=$P/mlx_vlm/.venv/bin/python
 MODEL=$HOME/models/llava-onevision-qwen2-7b-ov-4bit
 RUNS=$P/mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs

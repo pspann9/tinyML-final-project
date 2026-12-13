@@ -11,7 +11,7 @@ PY=${PY:-$(cd "$(dirname "$0")/.." && pwd)/mlx_vlm/.venv/bin/python}
 rm -rf $SMOKE_ROOT; mkdir -p $SMOKE_ROOT
 git -C $SRC archive HEAD | tar -x -C $SMOKE_ROOT || exit 1
 mkdir -p $SMOKE_ROOT/data
-for d in vnbench nextqa; do rm -rf $SMOKE_ROOT/data/$d; ln -s /Users/parker/tinyML-final-project/data/$d $SMOKE_ROOT/data/$d; done
+for d in vnbench nextqa; do rm -rf $SMOKE_ROOT/data/$d; ln -s ${DATA:-$SRC/data}/$d $SMOKE_ROOT/data/$d; done
 O=$SMOKE_ROOT/results/multipolicy
 G05=$SMOKE_ROOT/mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/vnbench_f32_lam0.5/gates.npy
 # only the warm-start baseline assignment is 7B-shaped: rebuild it for 0.5B

@@ -5,7 +5,7 @@
 # waiting while any other model job is on the GPU). Each run resumes if partly done.
 # Queue line:  <name> <7b|05b> <sparsity> <text|video> [extra videoqa.inference flags]
 #   e.g.  7b_textgates_s0.75_pool4bias 7b 0.75 text --pooled-p 4 --pool-bias
-W=/Users/parker/tinyML-final-project-pooled; cd $W
+W=${W:-$(cd "$(dirname "$0")/.." && pwd)}; cd $W
 PY=$(cd "$(dirname "$0")/.." && pwd)/mlx_vlm/.venv/bin/python
 export PYTHONPATH=$W/mlx_vlm HF_HUB_OFFLINE=1
 RUNS=$W/mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs

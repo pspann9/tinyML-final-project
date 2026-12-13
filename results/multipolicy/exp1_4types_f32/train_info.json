@@ -1,0 +1,55 @@
+{
+  "policies": "exp1_4types",
+  "run_name": "exp1_4types_f32",
+  "steps": 150,
+  "health_step": 20,
+  "snapshot_at": [
+    20,
+    50,
+    100,
+    150
+  ],
+  "frames": 32,
+  "frames_choices": null,
+  "lr": 0.1,
+  "reg_weight": 0.5,
+  "reg2_weight": 0.0,
+  "tau_start": 1.0,
+  "tau_end": 0.1,
+  "seed": 0,
+  "save_every": 5,
+  "resume": false,
+  "text_context_min": 1024,
+  "text_context_max": 6144,
+  "save_probs_at": [
+    50
+  ],
+  "bench": false,
+  "policy_names": [
+    "R",
+    "S256",
+    "C256:frame",
+    "D256:k4"
+  ],
+  "types": [
+    "R",
+    "S",
+    "C",
+    "D"
+  ],
+  "options": {
+    "R": [
+      "R"
+    ],
+    "S": [
+      "S256"
+    ],
+    "C": [
+      "C256:frame"
+    ],
+    "D": [
+      "D256:k4"
+    ]
+  },
+  "config_hash": "050ff19f9001a963"
+}

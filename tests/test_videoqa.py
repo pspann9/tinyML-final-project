@@ -120,7 +120,7 @@ def test_answer_on_real_video(onevision):
     from videoqa.inference import answer
 
     model, processor = onevision
-    video = Path(__file__).resolve().parents[1] / "data" / "video.mp4"
+    video = Path(__file__).resolve().parents[1] / "data" / "video" / "test" / "video.mp4"
     frames = sample_frames(video, 8)
     assert frames.shape[0] == 8 and frames.dtype == np.uint8
     row = dict(question="What is the child doing?",

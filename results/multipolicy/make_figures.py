@@ -193,6 +193,62 @@ def twin16(name):
     return name.replace("mp_exp1_4types_f32", "mp_exp1_4types", 1) if name.startswith("mp_exp1_4types_f32") else None
 
 
+INIT_LABEL = "starting gates (mean of earlier DuoAttention text+video gates)"
+TEXT_ONLY = "n/a (text only)"
+FAMILY = {"duo": "duo (R/S)", "exp1": "3-type", "exp1_4types": "4-type", "exp2": "Exp2 (R/S/C)", "exp2_4types": "12-branch 4-type"}
+
+
+def run_info(run):
+    """A training run's settings: train_info.json (the synced, path-free copy) else config.json."""
+    for f in ("train_info.json", "config.json"):
+        p = MP / run / f
+        if p.exists():
+            return json.loads(p.read_text())
+    return {}
+
+
+def run_data(run):
+    d = run_info(run).get("data") or "mixed"
+    return "text" if run.endswith("_textonly") else "video" if run.endswith("_videoonly") else d
+
+
+def train_frames(run):
+    """Training frame count, e.g. '32f'; text-only runs never see video."""
+    c = run_info(run)
+    if run_data(run) == "text":
+        return TEXT_ONLY
+    if c.get("frames_choices"):
+        return "/".join(f"{f}f" for f in str(c["frames_choices"]).split(","))
+    return f"{c['frames']}f" if c.get("frames") else ""
+
+
+def run_label(run):
+    """e.g. '3-type, mixed, 32f' or 'duo (R/S), text-only'; '' if the run has no settings file."""
+    c = run_info(run)
+    if not c:
+        return ""
+    fam = FAMILY.get(c.get("policies"), c.get("policies") or run)
+    data = run_data(run)
+    if data == "text":
+        return f"{fam}, text-only"
+    return ", ".join(x for x in (fam, data + ("-only" if data == "video" else ""), train_frames(run)) if x)
+
+
+def run_of(name):
+    """Training run dir behind an eval tag like mp_exp1_4types_f32_B0.25_ext100 (longest match)."""
+    runs = [d.name for d in MP.iterdir() if d.is_dir()] if MP.exists() else []
+    hits = [r for r in runs if name.startswith(f"mp_{r}_B")]
+    return max(hits, key=len) if hits else None
+
+
+def describe(name):
+    """What an eval tag ran: training run label, or the starting-gates label."""
+    if name.startswith("init_meangates"):
+        return INIT_LABEL
+    r = run_of(name)
+    return run_label(r) if r else ""
+
+
 RUN_PALETTE = ["#f47230", "#a0522d", "#008a17", "#00b894", "#0097a7", "#c2185b", "#8d6e63", "#ff8a65", "#7a5195", "#257de0"]
 TRAIN_RUNS = ["duo_retrain", "duo_textonly", "duo_videoonly", "exp1_4types", "exp1_4types_f32", "exp1_4types_textonly",
               "exp1_4types_videoonly", "exp1_3types", "exp2_4types"]  # fmt: skip
@@ -246,7 +302,7 @@ def fig4_training(plt, out):
                 pts = [(t["step"], t["distill"]) for t in tr if t.get("kind") == kind]
                 if pts:
                     x, y = zip(*pts)
-                    axes[0].plot(x, smooth(y), ls, color=col, lw=1.8, label=f"{d.name} ({kind})")
+                    axes[0].plot(x, smooth(y), ls, color=col, lw=1.8, label=f"{d.name}, {train_frames(d.name) or '?'} ({kind})")
             pts = [(t["step"], t["mem"]) for t in tr if "mem" in t]
             if pts:
                 x, y = zip(*pts)
@@ -276,7 +332,8 @@ def fig4_training(plt, out):
             chg = ", ".join(f"{p['from']}->{p['to']}: {p['non_r_type_changed_frac']:.2f}" for p in pairs)
             e = c.get("entropy_tau1", {})
             et = f"{e['first_half_mean']:.3f} -> {e['second_half_mean']:.3f}" if e else ""
-            out.append(f"| {d.name} | {c.get('snapshots')} | {jac} | {chg} | {et} |")
+            lab = run_label(d.name)
+            out.append(f"| {d.name}{f' ({lab})' if lab else ''} | {c.get('snapshots')} | {jac} | {chg} | {et} |")
         out.append("")
 
 
@@ -289,35 +346,30 @@ def training_data_table(out, ids60):
     """Mixed vs text-only vs video-only training (duo and exp1_4types), plus
     the original DuoAttention text / video gates."""
     rows = []
-    for fam in ("duo", "exp1_4types"):
-        for mode, suffix in (("mixed", ""), ("text-only", "_textonly"), ("video-only", "_videoonly")):
-            run = ("duo_retrain" if fam == "duo" and not suffix else f"{fam}{suffix}")
-            tag = f"mp_{run}_B0.25"
-            aj = MP / run / "assign_B0.25.json"
-            counts = json.loads(aj.read_text()).get("type_counts") if aj.exists() else None
-            rows.append((f"{fam}, {mode} ({run})", R / f"vnbench/{tag}_f64.jsonl", R / f"niah/{tag}.jsonl",
-                         R / f"nextqa/{tag}_f32.jsonl", R / f"vnbench/{tag}_ord_f64.jsonl", counts))  # fmt: skip
-    tag = "mp_exp1_4types_f32_B0.25"
-    aj = MP / "exp1_4types_f32" / "assign_B0.25.json"
-    rows.append(("exp1_4types, mixed, trained at 32 frames (exp1_4types_f32)", R / f"vnbench/{tag}_f64.jsonl", R / f"niah/{tag}.jsonl",
-                 R / f"nextqa/{tag}_f32.jsonl", R / f"vnbench/{tag}_ord_f64.jsonl",
-                 json.loads(aj.read_text()).get("type_counts") if aj.exists() else None))  # fmt: skip
-    rows.append(("original DuoAttention text gates s0.75", R / "vnbench/7b_textgates_s0.75_f64.jsonl",
+    for run in ("duo_retrain", "duo_textonly", "duo_videoonly", "exp1_4types", "exp1_4types_textonly", "exp1_4types_videoonly",
+                "exp1_4types_f32", "exp1_3types"):  # fmt: skip
+        tag = f"mp_{run}_B0.25"
+        aj = MP / run / "assign_B0.25.json"
+        counts = json.loads(aj.read_text()).get("type_counts") if aj.exists() else None
+        lab = run_label(run)
+        rows.append((f"{lab} ({run})" if lab else run, train_frames(run), R / f"vnbench/{tag}_f64.jsonl", R / f"niah/{tag}.jsonl",
+                     R / f"nextqa/{tag}_f32.jsonl", R / f"vnbench/{tag}_ord_f64.jsonl", counts))  # fmt: skip
+    rows.append(("original DuoAttention text gates s0.75", TEXT_ONLY, R / "vnbench/7b_textgates_s0.75_f64.jsonl",
                  R / "niah/7b_textgates_s0.75.jsonl", None, None, None))  # fmt: skip
-    rows.append(("original DuoAttention video gates (r25 / s0.75)", R / "vnbench/videog_v1_7b_r25_f64.jsonl",
+    rows.append(("original DuoAttention video gates (r25 / s0.75)", "", R / "vnbench/videog_v1_7b_r25_f64.jsonl",
                  R / "niah/7b_videogates_run2_s0.75.jsonl", None, None, None))  # fmt: skip
     body = []
-    for label, vn, ni, nx, vo, counts in rows:
+    for label, frames, vn, ni, nx, vo, counts in rows:
         cells = []
         for path, ids in ((vn, ids60), (ni, None), (nx, None), (vo, None)):
             a, n = acc_file(path, ids) if path else (None, 0)
             cells.append(f"{a:.3f} ({n})" if a is not None else "")
         if any(cells):
-            body.append(f"| {label} | " + " | ".join(cells) + f" | {counts or ''} |")
+            body.append(f"| {label} | {frames} | " + " | ".join(cells) + f" | {counts or ''} |")
     if body:
         out += ["## Training data: mixed vs text-only vs video-only (B=0.25; original gates at their nearest budget)", "",
                 "acc (n). VNBench on the 60-question subset.", "",
-                "| run | VNBench 60 | NIAH | NExT-QA | VNBench ordering | head types |", "|---|---|---|---|---|---|"] + body + [""]  # fmt: skip
+                "| run | train frames | VNBench 60 | NIAH | NExT-QA | VNBench ordering | head types |", "|---|---|---|---|---|---|---|"] + body + [""]  # fmt: skip
 
 
 def type_counts_by_layer(names, types=("R", "S", "C", "D")):
@@ -380,6 +432,38 @@ def d_analysis(plt, out, ids60):
         out.append("")
 
 
+D_ABLATION = ("exp1_3types", "exp1_4types_f32")  # same 32-frame training, with / without D
+
+
+def d_ablation(out, ids60, merged):
+    """3-type vs 4-type, both trained at 32 frames: every benchmark, plus paired McNemar on shared ids."""
+    nested = {nm: rs for nm, n_, rs in merged if n_ == 100}
+    benches = [("VNBench 60", lambda t: [r for r in load(R / f"vnbench/{t}_f64.jsonl") if r["id"] in ids60]),
+               ("VNBench nested 100", lambda t: nested.get(t, [])),
+               ("ordering 30", lambda t: load(R / f"vnbench/{t}_ord_f64.jsonl")),
+               ("NIAH", lambda t: load(R / f"niah/{t}.jsonl")),
+               ("NExT-QA", lambda t: load(R / f"nextqa/{t}_f32.jsonl"))]  # fmt: skip
+    res = {run: [by_id(get(f"mp_{run}_B0.25")) for _, get in benches] for run in D_ABLATION}
+    if not any(any(r) for r in res.values()):
+        return
+    out += ["## D ablation (matched 32-frame training)", "",
+            "Both runs trained on mixed text + video at 32 frames, evaluated at B=0.25; only the D type differs. acc (n). "
+            "Last row: paired exact McNemar on the ids both runs have (b = only 3-type right, c = only 4-type right).", "",
+            "| run | gates (training data, train frames) | " + " | ".join(b for b, _ in benches) + " | head types |",
+            "|---|---|" + "---|" * len(benches) + "---|"]  # fmt: skip
+    for run in D_ABLATION:
+        aj = MP / run / "assign_B0.25.json"
+        counts = json.loads(aj.read_text()).get("type_counts") if aj.exists() else ""
+        cells = [f"{acc(c):.3f} ({len(c)})" if c else "" for c in res[run]]
+        out.append(f"| {run} | {run_label(run)} | " + " | ".join(cells) + f" | {counts} |")
+    a, b = (res[r] for r in D_ABLATION)
+    cells = []
+    for x, y in zip(a, b):
+        n, bo, co, pv = mcnemar(x, y) if x and y else (0, 0, 0, 1.0)
+        cells.append(f"n={n}: {bo}/{co}, p={pv:.3g}" if n else "")
+    out += [f"| 3-type vs 4-type (b/c, p) | | " + " | ".join(cells) + " | |", ""]
+
+
 def kl_from(ref, rows):
     """Mean KL(ref || config) of the answer-option softmax over shared ids: {id: kl}."""
     def sm(x):
@@ -403,27 +487,32 @@ def ord60_table(out):
     if not files or not full:
         return
     duo = {r["id"]: r for r in load(R / "vnbench/mp_duo_retrain_B0.25_ord60_f64.jsonl")}
+    four = by_id(load(R / "vnbench/mp_exp1_4types_B0.25_ord60_f64.jsonl"))
     tasks = ("ord_edit1", "ord_insert1", "ord_insert2")
     fc, dc = by_id(full.values()), by_id(duo.values())
     kl_duo = kl_from(full, duo.values())
     out += ["## VNBench ordering, 60-question subset (20 per ord task, 64 frames)", "",
-            "KL = mean KL(full || config) of the answer-option softmax; ΔKL vs duo = mean paired difference on shared ids.", "",
-            "| config | n | acc | " + " | ".join(tasks) + " | vs full (b/c, p) | KL from full | vs duo (b/c, p) | ΔKL vs duo | KV frac |",
-            "|---|---|---|" + "---|" * len(tasks) + "---|---|---|---|---|"]  # fmt: skip
+            "KL = mean KL(full || config) of the answer-option softmax; ΔKL vs duo = mean paired difference on shared ids. "
+            "vs 4-type: against mp_exp1_4types_B0.25 (16f-trained). init_meangates = " + INIT_LABEL + ".", "",
+            "| config | n | acc | " + " | ".join(tasks) + " | vs full (b/c, p) | KL from full | vs duo (b/c, p) | ΔKL vs duo | vs 4-type (b/c, p) | KV frac |",
+            "|---|---|---|" + "---|" * len(tasks) + "---|---|---|---|---|---|"]  # fmt: skip
     for f in files:
         rows = load(f)
         name = f.name[: -len("_f64.jsonl")]
         c = by_id(rows)
         per = [acc({r["id"]: correct(r) for r in rows if r["type"] == t}) for t in tasks]
         is_full, is_duo = name == "7b_full_ord60", name == "mp_duo_retrain_B0.25_ord60"
+        is_four = name == "mp_exp1_4types_B0.25_ord60"
+        vs_four = "" if is_full or is_four or not four else "{1}/{2}, p={3:.3g}".format(*mcnemar(c, four))
+        what = describe(name)
         kl = kl_from(full, rows)
         vs_full = "" if is_full else "{1}/{2}, p={3:.3g}".format(*mcnemar(c, fc))
         kl_s = "" if is_full or not kl else f"{np.mean(list(kl.values())):.3f}"
         vs_duo = "" if is_full or is_duo or not dc else "{1}/{2}, p={3:.3g}".format(*mcnemar(c, dc))
         shared = sorted(set(kl) & set(kl_duo))
         dkl = "" if is_full or is_duo or not shared else f"{np.mean([kl[i] - kl_duo[i] for i in shared]):+.3f}"
-        out.append(f"| {name} | {len(rows)} | {acc(c):.3f} | " + " | ".join(f"{a:.2f}" for a in per)
-                   + f" | {vs_full} | {kl_s} | {vs_duo} | {dkl} | {np.mean([r.get('kv_fraction', 1.0) for r in rows]):.3f} |")  # fmt: skip
+        out.append(f"| {name}{f' ({what})' if what else ''} | {len(rows)} | {acc(c):.3f} | " + " | ".join(f"{a:.2f}" for a in per)
+                   + f" | {vs_full} | {kl_s} | {vs_duo} | {dkl} | {vs_four} | {np.mean([r.get('kv_fraction', 1.0) for r in rows]):.3f} |")  # fmt: skip
     out.append("")
 
 
@@ -499,10 +588,10 @@ def main():
 
         common = nested_subset_ids(full_rows, n_common) if n_common in (60, 100, 150) else None
         out += ["## Headline: VNBench retrieval at 64 frames (B=0.25 runs on shared ids)", "",
-                f"Headline B=0.25 runs (duo_retrain, exp1_4types, exp1_3types) on the same {n_common} questions (the largest nested set complete for all of them); init_meangates on its own n. "
+                f"Headline B=0.25 runs (duo_retrain, exp1_4types, exp1_3types) on the same {n_common} questions (the largest nested set complete for all of them); the other rows on their own n. "
                 "'own n' = the run's largest complete set (base 60 + ext100 + ext150 merged by id). Paired exact McNemar.", "",
-                f"| config | acc (n={n_common}) | full acc (same ids) | vs full (b/c, p) | vs duo B=0.25 (b/c, p) | own n | acc (own n) | KV frac |",
-                "|---|---|---|---|---|---|---|---|"]  # fmt: skip
+                f"| config | gates (training data, train frames) | acc (n={n_common}) | full acc (same ids) | vs full (b/c, p) | vs duo B=0.25 (b/c, p) | own n | acc (own n) | KV frac |",
+                "|---|---|---|---|---|---|---|---|---|"]  # fmt: skip
         duo_c = None
         if "mp_duo_retrain_B0.25" in best:
             duo_c = {i: v for i, v in by_id(best["mp_duo_retrain_B0.25"][1]).items() if common is None or i in common}
@@ -515,7 +604,7 @@ def main():
             vs_duo = ""
             if duo_c is not None and name != "mp_duo_retrain_B0.25":
                 vs_duo = "{1}/{2}, p={3:.3g}".format(*mcnemar(c, duo_c))
-            out.append(f"| {name} | {acc(c):.3f} | {acc(f_):.3f} | " + "{1}/{2}, p={3:.3g}".format(*mcnemar(c, f_))
+            out.append(f"| {name} | {describe(name)} | {acc(c):.3f} | {acc(f_):.3f} | " + "{1}/{2}, p={3:.3g}".format(*mcnemar(c, f_))
                        + f" | {vs_duo} | {n} | {acc(c_all):.3f} | {np.mean([r.get('kv_fraction', 1.0) for r in rows]):.3f} |")  # fmt: skip
         out.append("")
 
@@ -559,11 +648,13 @@ def main():
 
     # ---------------- Fig 1: accuracy vs KV budget (64 frames)
     if plt and configs:
-        fig, ax = plt.subplots(figsize=(6.5, 4.2))
-        for meth, lab in (("duo", "DuoAttention retrained (R/S)"), ("exp1", "Exp1 (R/S/C-frame)"), ("exp1d", "Exp1 + D (R/S/C-frame/D-k4)"), ("exp1d_f32", "4-type, trained at 32 frames"), ("duo_text", "DuoAttention, text-only training (matched)"), ("duo_video", "DuoAttention, video-only training (matched)"), ("exp1d_text", "Exp1 + D, text-only training"), ("exp1d_video", "Exp1 + D, video-only training"), ("exp2", "Exp2 (R/S/C, W x granularity)"), ("exp2d", "Exp2 + D (12 branches)"), ("old", "DuoAttention, original video gates"), ("oldtext", "DuoAttention, original text gates"), ("init", "init only: mean of old gates, no training"), ("probe", "training-free probe (pooled p=4)")):
-            pts = sorted((c["kv"], acc(by_id(c["rows"].values()))) for c in configs.values() if c["method"] == meth and c["frames"] == 64)
+        fig, ax = plt.subplots(figsize=(10.5, 4.2))
+        for meth, lab in (("duo", "DuoAttention retrained (R/S)"), ("exp1", "Exp1 (R/S/C-frame)"), ("exp1d", "Exp1 + D (R/S/C-frame/D-k4)"), ("exp1d_f32", "Exp1 + D (R/S/C-frame/D-k4)"), ("duo_text", "DuoAttention, text-only training (matched)"), ("duo_video", "DuoAttention, video-only training (matched)"), ("exp1d_text", "Exp1 + D, text-only training"), ("exp1d_video", "Exp1 + D, video-only training"), ("exp2", "Exp2 (R/S/C, W x granularity)"), ("exp2d", "Exp2 + D (12 branches)"), ("old", "DuoAttention, original video gates"), ("oldtext", "DuoAttention, original text gates"), ("init", INIT_LABEL), ("probe", "training-free probe (pooled p=4)")):
+            sel = [c for c in configs.values() if c["method"] == meth and c["frames"] == 64]
+            pts = sorted((c["kv"], acc(by_id(c["rows"].values()))) for c in sel)
+            fr = sorted({train_frames(run_of(c["name"])) for c in sel if c.get("name") and run_of(c["name"])} - {"", TEXT_ONLY})
             if pts:
-                ax.plot(*zip(*pts), "-o", color=COLORS[meth], lw=2, ms=7, mec="white", mew=1.5, label=lab)
+                ax.plot(*zip(*pts), "-o", color=COLORS[meth], lw=2, ms=7, mec="white", mew=1.5, label=lab + (f", {'/'.join(fr)}" if fr else ""))
         for label, c in configs.items():
             if c["method"] in ("swap", "swap4") and c["frames"] == 64:
                 m = re.search(r"_(swap[^ ]*) \(", label)
@@ -578,7 +669,7 @@ def main():
         ax.set_xlabel("KV cache, fraction of full (64 frames)", color=TEXT2)
         ax.set_ylabel("VNBench accuracy (60 questions)", color=TEXT2)
         ax.set_xlim(0, 1.05)
-        ax.legend(frameon=False, fontsize=8, loc="lower right")
+        ax.legend(frameon=False, fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1))
         style(ax)
         fig.tight_layout()
         fig.savefig(FIG / "fig1_acc_vs_kv.png", dpi=150)
@@ -760,10 +851,11 @@ def main():
         for r in eff:
             g[(r["config"], r["chunk"])].append(r)
         out += ["## Measured efficiency (7B, 64 frames; warmup prompt excluded)", "",
-                "| config | prefill | prompts | prefill s | decode ms/token | peak GiB | KV MiB after prefill (measured / analytic) | after decode (measured / analytic) |",
+                "Medians over the n timed prompts per row.", "",
+                "| config | prefill | n | prefill s | decode ms/token | peak GiB | KV MiB after prefill (measured / analytic) | after decode (measured / analytic) |",
                 "|---|---|---|---|---|---|---|---|"]  # fmt: skip
         for (cfg, ch), rs in sorted(g.items()):
-            m = lambda k: np.mean([r.get(k, np.nan) for r in rs])
+            m = lambda k: np.median([r.get(k, np.nan) for r in rs])
             out.append(f"| {cfg} | {rs[0].get('prefill', ch or 'single pass')} | {len(rs)} | {m('prefill_s'):.1f} | {m('decode_ms_per_token'):.1f} | {m('peak_gib'):.2f} "
                        f"| {m('kv_mib_after_prefill'):.1f} / {m('kv_mib_analytic_after_prefill'):.1f} | {m('kv_mib_after_decode'):.1f} / {m('kv_mib_analytic_after_decode'):.1f} |")  # fmt: skip
         out += ["", "Peak memory is only comparable between rows with the same prefill mode: the bounded C cache prefills in a single pass "
@@ -775,6 +867,7 @@ def main():
     fig4_training(plt, out)
     training_data_table(out, ids60)
     d_analysis(plt, out, ids60)
+    d_ablation(out, ids60, merged)
 
     # ---------------- Analytic KV per policy
     out += ["## Analytic KV per head (7B: 28 layers x 4 KV heads, fp16, head_dim 128)", "",

@@ -1,6 +1,6 @@
 # Multi-policy DuoAttention gates (7B LLaVA-OneVision)
 
-Branch `exp/multipolicy-gates` (worktree `/Users/parker/tinyML-final-project-multipolicy`).
+Branch `exp/multipolicy-gates`.
 Code: `mlx_vlm/mlx_vlm/models/qwen2/duoattention/multipolicy.py` (policies, attention
 kernel, gates, hard assignment), `videoqa/train_gates_multipolicy.py` (training),
 `videoqa/assign_multipolicy.py` (hard assignment, C swap, sparsity -> budget),
@@ -333,7 +333,7 @@ All from the worktree root:
 
 ```
 export PYTHONPATH=$PWD/mlx_vlm HF_HUB_OFFLINE=1
-PY=/Users/parker/tinyML-final-project/mlx_vlm/.venv/bin/python
+PY=$REPO/mlx_vlm/.venv/bin/python   # REPO: the main checkout, which has the venv
 MODEL=$HOME/models/llava-onevision-qwen2-7b-ov-4bit
 INIT=results/multipolicy/init_gates_mean_text_video.npy
 ```
@@ -368,11 +368,12 @@ INIT=results/multipolicy/init_gates_mean_text_video.npy
 commit, never from the development worktree:
 
 ```
-git -C /Users/parker/tinyML-final-project-multipolicy worktree add --detach /Users/parker/tinyML-final-project-run <reviewed-commit>
-cd /Users/parker/tinyML-final-project-run
-ln -s /Users/parker/tinyML-final-project/data/vnbench data/vnbench   # if not already there
-ln -s /Users/parker/tinyML-final-project/data/nextqa data/nextqa
-export RUN_ROOT=/Users/parker/tinyML-final-project-run
+REPO=~/tinyML-final-project   # the main checkout, with the venv and data/
+export RUN_ROOT=$REPO-run
+git -C $REPO worktree add --detach $RUN_ROOT <reviewed-commit>
+cd $RUN_ROOT
+ln -s $REPO/data/vnbench data/vnbench   # if not already there
+ln -s $REPO/data/nextqa data/nextqa
 ```
 
 - The runner and `scripts/bench_multipolicy.sh` take the worktree root from `$RUN_ROOT`
@@ -411,9 +412,9 @@ The runner writes a `HEARTBEAT` line every 5 min to
 prefix `ERROR`.
 
 ```
-RUN_ROOT=/Users/parker/tinyML-final-project-run bash $RUN_ROOT/scripts/install_multipolicy_launchagent.sh
+bash $RUN_ROOT/scripts/install_multipolicy_launchagent.sh
 # without launchd:
-RUN_ROOT=/Users/parker/tinyML-final-project-run nohup caffeinate -i python3 $RUN_ROOT/scripts/multipolicy_runner.py \
+nohup caffeinate -i python3 $RUN_ROOT/scripts/multipolicy_runner.py \
     >> $RUN_ROOT/results/multipolicy/runner.log 2>&1 &
 RUN_ROOT=... SPS=<s/step> python3 $RUN_ROOT/scripts/multipolicy_runner.py plan   # ETAs
 ```

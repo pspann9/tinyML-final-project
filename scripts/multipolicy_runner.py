@@ -32,7 +32,7 @@ Job lines (`#` starts a comment):
   sh COMMAND...                            any shell command (run from the worktree)
 Relative paths are under results/multipolicy/.
 
-  RUN_ROOT=/Users/parker/tinyML-final-project-run nohup python3 $RUN_ROOT/scripts/multipolicy_runner.py \
+  RUN_ROOT=../tinyML-final-project-run nohup python3 $RUN_ROOT/scripts/multipolicy_runner.py \
     >> $RUN_ROOT/results/multipolicy/runner.log 2>&1 &
 """
 

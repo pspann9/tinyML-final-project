@@ -555,7 +555,7 @@ def main():
     # Training-free probe from the -pooled worktree (text gates s0.75 + p=4 pooled
     # frames on streaming heads), copied in once it is complete.
     probe = R / "vnbench/7b_textgates_s0.75_pool4_f64.jsonl"
-    src = Path("/Users/parker/tinyML-final-project-pooled/results/vnbench") / probe.name
+    src = ROOT.parent / "tinyML-final-project-pooled/results/vnbench" / probe.name  # sibling worktree, if any
     if src.exists() and len(load(src)) >= 150 and (not probe.exists() or len(load(probe)) < 150):
         shutil.copy(src, probe)
     rows = {r["id"]: r for r in load(probe) if r["id"] in ids60}

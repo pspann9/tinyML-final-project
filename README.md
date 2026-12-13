@@ -169,3 +169,7 @@ mlx_vlm/.venv/bin/python -m pytest                 # also loads the real 0.5B mo
 - Model: [LLaVA-OneVision](https://huggingface.co/llava-hf/llava-onevision-qwen2-7b-ov-hf).
 
 MIT 6.5940 (TinyML and Efficient Deep Learning) final project.
+
+## License
+
+MIT, see [`LICENSE`](LICENSE). The bundled `mlx_vlm/` keeps its own MIT license ([`mlx_vlm/LICENSE`](mlx_vlm/LICENSE)), and the benchmark data and models keep their original licenses.

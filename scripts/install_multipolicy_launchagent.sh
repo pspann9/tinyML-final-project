@@ -1,7 +1,7 @@
 #!/bin/bash
 # Install (and start) the LaunchAgent that runs the multi-policy queue from
 # the frozen run worktree. Usage:
-#   RUN_ROOT=/Users/parker/tinyML-final-project-run bash scripts/install_multipolicy_launchagent.sh [--no-load]
+#   RUN_ROOT=../tinyML-final-project-run bash scripts/install_multipolicy_launchagent.sh [--no-load]
 # Uninstall: launchctl bootout gui/$(id -u)/com.tinyml.multipolicy-queue; rm ~/Library/LaunchAgents/com.tinyml.multipolicy-queue.plist
 : "${RUN_ROOT:?set RUN_ROOT to the frozen run worktree}"
 RUN_ROOT=$(cd "$RUN_ROOT" && pwd)

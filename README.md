@@ -6,7 +6,7 @@ DuoAttention gives each attention head a trained gate. Heads with high gates are
 
 **Team:** Parker Spann, Jacob Dell, Tim Minicozzi, Hansen Fan (MIT 6.5940, Fall 2026)
 
-**Report:** _link coming soon_ · **Demo video:** [Google Drive](https://drive.google.com/file/d/1cDzjl9B6FR5vrYfwyw45zY9JZvAFplbS/view?usp=sharing) · **Results:** [below](#results) · **Reproduce:** [`bash scripts/reproduce.sh`](#reproducing-the-results-one-command)
+**Report:** [PDF](https://drive.google.com/file/d/1l7f4RgV1hpOC8jV-WKw_a-lPDgpIN6ns/view?usp=sharing) · **Demo video:** [Google Drive](https://drive.google.com/file/d/1cDzjl9B6FR5vrYfwyw45zY9JZvAFplbS/view?usp=sharing) · **Results:** [below](#results) · **Reproduce:** [`bash scripts/reproduce.sh`](#reproducing-the-results-one-command)
 
 What this repository adds to [mlx-vlm](https://github.com/Neywa-Labs/mlx-vlm) (bundled in `mlx_vlm/`):
 

@@ -2,7 +2,7 @@
 # Run by the LaunchAgent com.tinyml.multipolicy-queue (see
 # scripts/jobs/install_multipolicy_launchagent.sh): runs the multi-policy queue
 # from the frozen run worktree $RUN_ROOT under caffeinate -i, so it survives
-# the Claude session ending and the Mac idling.
+# the terminal session ending and the Mac idling.
 #  - lock dir with a pid check: a second copy exits at once
 #  - exit 0 when the queue is empty: the plist is removed (login item gone)
 #  - exit 1 otherwise (crash, error, killed): launchd reruns it 5 min later,

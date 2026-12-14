@@ -89,4 +89,4 @@ DuoAttention: 56/112 retrieval heads
 [88/90] niah_multikey_3 16384 depth 0.78 ok acc 0.875 75.95s
 [89/90] niah_multikey_3 16384 depth 0.89 MISS acc 0.865 75.86s
 [90/90] niah_multikey_3 16384 depth 1.00 ok acc 0.867 75.58s
-wrote /Users/parker/tinyML-final-project/results/niah/7b_textgates_s0.5.jsonl
+wrote results/niah/7b_textgates_s0.5.jsonl

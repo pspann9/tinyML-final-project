@@ -1,5 +1,5 @@
 #!/bin/bash
-# 7B evals with Tim's text-trained gates (runs/7b_lam0.5) on the 4-bit
+# 7B evals with the text-trained gates (runs/7b_lam0.5) on the 4-bit
 # LLaVA-OneVision-7B, in order:
 #  1. NIAH at s0.25, completing s0.25/0.5/0.75 (75/50/25% retrieval heads;
 #     s0.5 and s0.75 were run by niah_7b.sh)

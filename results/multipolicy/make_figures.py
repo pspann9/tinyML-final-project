@@ -51,9 +51,9 @@ def load(path):
     return [json.loads(l) for l in path.read_text().splitlines() if l.strip()]
 
 
-# Model folders known to hold the same weights under another name. Teammate 3's
-# llava-ov-7b-4bit gave bit-identical answer logits to ours on 4 VNBench questions
-# rerun with their exact assignment (2026-12-12), so their runs merge with ours.
+# Model folders known to hold the same weights under another name. Runs made with
+# llava-ov-7b-4bit gave bit-identical answer logits to llava-onevision-qwen2-7b-ov-4bit
+# on 4 VNBench questions rerun with the same assignment, so the two are merged.
 MODEL_ALIASES = {"llava-ov-7b-4bit": "llava-onevision-qwen2-7b-ov-4bit"}
 
 
@@ -173,7 +173,7 @@ def method_of(name):
         return "exp2"
     if name.startswith("mp_exp1_4types_f32"):  # same 4 types, trained on 32-frame videos
         return "exp1d_f32"
-    if name.startswith(("mp_exp1_4types_textonly", "mp_exp1_4types_videoonly")):  # teammates' single-kind runs
+    if name.startswith(("mp_exp1_4types_textonly", "mp_exp1_4types_videoonly")):  # single-kind runs
         return "exp1d_text" if "_textonly" in name else "exp1d_video"
     if name.startswith("mp_exp1") and ("swapC" in name or "swapD" in name or "_swap_" in name):
         return "swap4" if name.startswith("mp_exp1_4types") else "swap"
@@ -181,7 +181,7 @@ def method_of(name):
         return "exp1d"
     if name.startswith("mp_exp1"):
         return "exp1"
-    if name.startswith(("mp_duo_textonly", "mp_duo_videoonly")):  # teammates' matched single-kind duo
+    if name.startswith(("mp_duo_textonly", "mp_duo_videoonly")):  # matched single-kind duo
         return "duo_text" if "_textonly" in name else "duo_video"
     if name.startswith("mp_duo"):
         return "duo"

@@ -256,7 +256,7 @@ def test_full_reference_must_be_7b(tmp_path):
         mf.check_full_references([good, bad])
 
 
-def test_model_alias_merges_teammate_folder():
+def test_model_alias_merges_renamed_model_folder():
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("mf", Path(__file__).resolve().parents[1] / "results/multipolicy/make_figures.py")

@@ -18,4 +18,4 @@
 [18/20] 2667165452_ret_insert1 needles [14, 15] q=46 25.4s
 [19/20] 3711711787_ret_insert1 needles [50, 51] q=45 17.4s
 [20/20] 2542153546_ret_insert1 needles [19, 20] q=42 17.8s
-wrote /Users/parker/tinyML-final-project-pooled/results/pooled_probe/profile_05b.jsonl
+wrote results/pooled_probe/profile_05b.jsonl

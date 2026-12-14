@@ -102,7 +102,7 @@ step 960: loss 0.4357 distill 0.0484 reg 0.775 | gates <0.1: 3 >0.9: 24 | head s
 step 970: loss 0.4415 distill 0.0590 reg 0.765 | gates <0.1: 3 >0.9: 23 | head swaps s0.25:1 s0.5:3 s0.75:2
 step 980: loss 0.4348 distill 0.0526 reg 0.764 | gates <0.1: 3 >0.9: 24 | head swaps s0.25:2 s0.5:2 s0.75:2
 step 990: loss 0.4412 distill 0.0646 reg 0.753 | gates <0.1: 3 >0.9: 21 | head swaps s0.25:2 s0.5:2 s0.75:0
-saved /Users/parker/tinyML-final-project/mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/lam0.5_replay/gates.npy
+saved mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/lam0.5_replay/gates.npy
 array([[0.382138, 0.994181],
        [1, 0.681443],
        [0.775533, 1],

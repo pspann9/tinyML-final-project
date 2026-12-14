@@ -51,7 +51,7 @@ step 480: loss 0.4402 distill 0.0307 reg 0.819 | gates <0.1: 2 >0.9: 26 | head s
 step 490: loss 0.4820 distill 0.0879 reg 0.788 | gates <0.1: 2 >0.9: 26 | head swaps s0.25:3 s0.5:5 s0.75:3
 run vnbench_f32_lam0.5: model=llava-hf/llava-onevision-qwen2-0.5b-ov-hf steps=500 lr=0.1 reg_weight=0.5
 resumed from step 500
-saved /Users/parker/tinyML-final-project/mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/vnbench_f32_lam0.5/gates.npy
+saved mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/vnbench_f32_lam0.5/gates.npy
 array([[0.946833, 1],
        [1, 1],
        [0.961991, 0.992224],

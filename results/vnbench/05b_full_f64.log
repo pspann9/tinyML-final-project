@@ -150,4 +150,4 @@ Full attention
 [148/150] ret_insert2 B/B acc 0.764 16.38s
 [149/150] ret_insert2 B/B acc 0.765 16.35s
 [150/150] ret_insert2 A/A acc 0.767 16.42s
-wrote /Users/parker/tinyML-final-project/results/vnbench/full_f64.jsonl
+wrote results/vnbench/full_f64.jsonl

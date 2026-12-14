@@ -89,4 +89,4 @@ DuoAttention: 28/112 retrieval heads
 [88/90] niah_multikey_3 16384 depth 0.78 MISS acc 0.330 71.35s
 [89/90] niah_multikey_3 16384 depth 0.89 MISS acc 0.326 71.2s
 [90/90] niah_multikey_3 16384 depth 1.00 MISS acc 0.322 71.29s
-wrote /Users/parker/tinyML-final-project/results/niah/7b_videogates_s0.75.jsonl
+wrote results/niah/7b_videogates_s0.75.jsonl

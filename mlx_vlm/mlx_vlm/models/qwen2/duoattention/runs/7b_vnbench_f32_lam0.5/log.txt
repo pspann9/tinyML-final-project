@@ -19,7 +19,7 @@ step 160: loss 0.4038 distill 0.0883 reg 0.631 | gates <0.1: 22 >0.9: 32 | head 
 step 170: loss 0.4330 distill 0.1235 reg 0.619 | gates <0.1: 24 >0.9: 31 | head swaps s0.25:2 s0.5:7 s0.75:7
 step 180: loss 0.4045 distill 0.0939 reg 0.621 | gates <0.1: 23 >0.9: 32 | head swaps s0.25:2 s0.5:8 s0.75:8
 step 190: loss 0.4053 distill 0.0928 reg 0.625 | gates <0.1: 17 >0.9: 33 | head swaps s0.25:2 s0.5:4 s0.75:5
-saved /Users/timothyminicozzi/Desktop/TinyML_labs/final_proj/tinyML-final-project/mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/7b_vnbench_f32_lam0.5/gates.npy
+saved mlx_vlm/mlx_vlm/models/qwen2/duoattention/runs/7b_vnbench_f32_lam0.5/gates.npy
 array([[0.532677, 0.00106584, 0.814825, 0.284678],
        [0.5805, 1, 0.0230498, 0.772437],
        [1, 0.673463, 0.990273, 1],

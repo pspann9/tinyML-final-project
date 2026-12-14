@@ -1,9 +1,9 @@
 #!/bin/bash
-# Cross-modality eval on the 4-bit LLaVA-OneVision-7B: Tim's video-trained
+# Cross-modality eval on the 4-bit LLaVA-OneVision-7B: the video-trained
 # gates (runs/7b_vnbench_f32_lam0.5) on NIAH text, 10 prompts per task x
 # length (as the 7B text-gate runs), at s0.5, s0.75, s0.25 (50/25/75%
-# retrieval heads); outputs 7b_videogates_run2_s* (Tim ran the same
-# config as 7b_videogates_s*). Waits for scripts/jobs/eval_7b_textgates_video.sh to finish.
+# retrieval heads); outputs 7b_videogates_run2_s* (7b_videogates_s* is an
+# earlier run of the same config). Waits for scripts/jobs/eval_7b_textgates_video.sh to finish.
 # Each config is skipped if done and resumed if partly done.
 # A LaunchAgent (com.tinyml.eval-7b-videogates-text) reruns this at login
 # until it finishes, and 5 min after it exits with an error.

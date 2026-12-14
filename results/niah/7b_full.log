@@ -90,4 +90,4 @@ Full attention
 [88/90] niah_multikey_3 16384 depth 0.78 MISS acc 0.767 72.14s
 [89/90] niah_multikey_3 16384 depth 0.89 MISS acc 0.750 70.66s
 [90/90] niah_multikey_3 16384 depth 1.00 MISS acc 0.733 70.52s
-wrote /Users/parker/tinyML-final-project/results/niah/7b_full.jsonl
+wrote results/niah/7b_full.jsonl

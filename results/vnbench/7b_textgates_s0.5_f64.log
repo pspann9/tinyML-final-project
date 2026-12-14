@@ -149,4 +149,4 @@ DuoAttention: 56/112 retrieval heads
 [148/150] ret_insert2 B/B acc 0.831 69.31s
 [149/150] ret_insert2 B/B acc 0.832 63.08s
 [150/150] ret_insert2 A/A acc 0.833 71.15s
-wrote /Users/parker/tinyML-final-project/results/vnbench/7b_textgates_s0.5_f64.jsonl
+wrote results/vnbench/7b_textgates_s0.5_f64.jsonl

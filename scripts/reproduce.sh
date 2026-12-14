@@ -34,7 +34,8 @@ case $MODE in
 esac
 
 say "1/5 environment"
-[ -x $PY ] || bash scripts/setup.sh
+# Run setup unless the environment actually works (a venv can exist but be broken)
+$PY -c "import mlx_vlm, pytest" 2>/dev/null || bash scripts/setup.sh
 
 say "2/5 unit tests"
 $PY -m pytest -q -m "not slow" -p no:cacheprovider

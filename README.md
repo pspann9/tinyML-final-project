@@ -6,7 +6,7 @@ DuoAttention gives each attention head a trained gate. Heads with high gates are
 
 **Team:** Parker Spann, Jacob Dell, Tim Minicozzi, Hansen Fan (MIT 6.5940, Fall 2026)
 
-**Report:** _link coming soon_ · **Results:** [below](#results) · **Reproduce:** [`bash scripts/reproduce.sh`](#reproducing-the-results-one-command)
+**Report:** _link coming soon_ · **Demo video:** [Google Drive](https://drive.google.com/file/d/1cDzjl9B6FR5vrYfwyw45zY9JZvAFplbS/view?usp=sharing) · **Results:** [below](#results) · **Reproduce:** [`bash scripts/reproduce.sh`](#reproducing-the-results-one-command)
 
 What this repository adds to [mlx-vlm](https://github.com/Neywa-Labs/mlx-vlm) (bundled in `mlx_vlm/`):
 
@@ -148,6 +148,16 @@ Beyond DuoAttention's two head types, we also try giving each KV head one of sev
 mlx_vlm/.venv/bin/python results/multipolicy/make_figures.py   # results/multipolicy/figures/*.png, tables.md
 ```
 
+### Demo
+
+[Demo video](https://drive.google.com/file/d/1cDzjl9B6FR5vrYfwyw45zY9JZvAFplbS/view?usp=sharing). `demo/policy_demo.py` answers one VNBench ordering question (default `10734790773_ord_edit1`) with full attention, DuoAttention and the four-policy model at a 25% KV budget, each on its real compressed cache. It prints each method's answer, KV cache size, prefill time, decode speed and peak memory:
+
+```bash
+mlx_vlm/.venv/bin/python demo/policy_demo.py   # 7B, about 4 minutes; --id picks another question
+```
+
+The question's video is `data/vnbench/VNBench_new/10734790773_ord_edit1.mp4` once VNBench is downloaded (see [Data and models](#data-and-models)).
+
 ### Pooled-head probe
 
 How much attention to video frames does a streaming head throw away, and does letting streaming heads see each frame pooled to a few tokens get it back? `videoqa/pooled_probe/` profiles where the full-attention model's heads attend (results in `results/pooled_probe/`), and `videoqa.inference --pooled-p N` runs streaming heads with each frame pooled to N tokens.
@@ -161,7 +171,8 @@ mlx_vlm/                     mlx-vlm, with our changes
                                          chunked pre-fill, text gate training, trained runs/
 textqa/                      NIAH benchmark: prompt generation, inference, scoring
 videoqa/                     VNBench and NExT-QA loaders, video inference, scoring, video gate training
-demo/                        duo_generate.py (generate with DuoAttention), evaluate_video.py
+demo/                        duo_generate.py (generate with DuoAttention), evaluate_video.py,
+                             policy_demo.py (the demo video)
 scripts/                     setup, data, model, reproduce.sh, summarize_results.py
   jobs/                      the job scripts that produced our results (record only)
 results/                     every result file (see below)
